@@ -4,7 +4,7 @@ import THCore
 struct UsageError: Error { let usage: String }
 
 enum Subcommands {
-    static let names = ["setup", "uninstall", "list", "view", "replay", "pin", "unpin", "delete", "search", "export", "config", "completions"]
+    static let names = ["setup", "uninstall", "list", "view", "replay", "pin", "unpin", "delete", "search", "commands", "export", "config", "completions"]
 
     static let help = """
     th: records terminal sessions and replays them
@@ -14,6 +14,8 @@ enum Subcommands {
       view <id>                                        print a session in this terminal
       replay <id>                                      open a session in a new terminal window
       search <words> [--limit N]                       find sessions by what was on screen
+      commands [words] [--failed] [--dir <path>] [--days N] [--limit N]
+                                                       find single commands you ran
       pin <id>, unpin <id>                             keep a session forever, or stop keeping it
       delete <id>... [--yes]                           delete sessions for good
       export <id> --format cast|txt --out <path>       save a session to a file
@@ -38,6 +40,7 @@ enum Subcommands {
             case "unpin": try pin(p, false)
             case "delete": return try delete(p)
             case "search": try search(p)
+            case "commands": try commands(p)
             case "export": try export(p)
             case "config": try config(p)
             case "completions": try completions(p)
@@ -78,9 +81,11 @@ enum Subcommands {
         return try store.resolve(id)
     }
 
-    static func limit(_ p: ArgumentParser, _ fallback: Int) throws -> Int {
-        guard let text = p.flags["limit"] else { return fallback }
-        guard let n = Int(text), n > 0 else { throw UsageError(usage: "--limit needs a number above 0") }
+    static func limit(_ p: ArgumentParser, _ fallback: Int) throws -> Int { try number(p, "limit") ?? fallback }
+
+    static func number(_ p: ArgumentParser, _ flag: String) throws -> Int? {
+        guard let text = p.flags[flag] else { return nil }
+        guard let n = Int(text), n > 0 else { throw UsageError(usage: "--\(flag) needs a number above 0") }
         return n
     }
 }

@@ -37,6 +37,27 @@ extension Subcommands {
         if found.isEmpty { printError("nothing found") }
     }
 
+    static func commands(_ p: ArgumentParser) throws {
+        let limit = try limit(p, 50)
+        // Counted back from now. More days than there are since 1970 means all of them.
+        let from = try number(p, "days").map { UInt64(max(0, Date().timeIntervalSince1970 - Double($0) * 86_400) * 1000) } ?? 0
+        var directories: [String] = []
+        if let d = p.flags["dir"] {
+            // The shell may have reported the folder with or without its symlinks resolved.
+            let given = (d as NSString).expandingTildeInPath, here = ProcessInfo.processInfo.environment["PWD"] ?? FileManager.default.currentDirectoryPath
+            let path = URL(fileURLWithPath: given, relativeTo: URL(fileURLWithPath: here, isDirectory: true)).standardized.path
+            directories = [path]
+            if let real = realpath(path, nil) { directories.append(String(cString: real)); free(real) }
+        }
+        let found = try openStore().commands(matching: p.positional.joined(separator: " "), failedOnly: p.isSet("failed"), directories: directories, from: from, limit: limit)
+        for c in found {
+            let state = c.exitCode.map { $0 == 0 ? "ok" : "exit \($0)" } ?? "-"
+            let columns = [(state, 8), (SessionFormat.duration(c) ?? "-", 7)].map { $0.0.padding(toLength: $0.1, withPad: " ", startingAt: 0) }.joined(separator: " ")
+            print("\(c.sessionID.suffix(6))  \(time(c.startedAt))  \(columns) \(SessionFormat.oneLine(c))   # \((c.cwd as NSString).abbreviatingWithTildeInPath)")
+        }
+        if found.isEmpty { printError("nothing found") }
+    }
+
     static func view(_ p: ArgumentParser) throws {
         let store = try openStore()
         let s = try session(p, store, usage: "th view <id>")

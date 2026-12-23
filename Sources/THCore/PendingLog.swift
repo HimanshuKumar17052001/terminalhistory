@@ -7,13 +7,14 @@ public struct PendingLog {
     private struct Entry: Codable {
         var session: Session
         var events: [Event]
+        var commands: [Command]?    // missing in files from before version 0.3
     }
     public let directory: URL
     public init(directory: URL = AppSupport.pendingDirectory()) { self.directory = directory }
 
-    func append(_ session: Session, events: [Event]) throws {
+    func append(_ session: Session, events: [Event], commands: [Command] = []) throws {
         AppSupport.createPrivateDirectory(directory)
-        var line = try JSONEncoder().encode(Entry(session: session, events: events))
+        var line = try JSONEncoder().encode(Entry(session: session, events: events, commands: commands))
         line.append(0x0a)
         let fd = open(directory.appendingPathComponent("\(session.id).jsonl").path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -36,7 +37,7 @@ public struct PendingLog {
             guard let last = entries.last else { continue }
             if last.session.status == .active && SessionStore.recorderIsAlive(last.session) { continue }
             do {
-                try store.importSession(last.session, events: entries.flatMap(\.events))
+                try store.importSession(last.session, events: entries.flatMap(\.events), commands: entries.flatMap { $0.commands ?? [] })
                 try FileManager.default.removeItem(at: file)
             } catch {
                 Log.error("could not merge \(file.lastPathComponent): \(error)")

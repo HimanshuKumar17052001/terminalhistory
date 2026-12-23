@@ -2,7 +2,7 @@ import Foundation
 
 public struct ArgumentParser {
     /// Flags that never take a value, so they cannot swallow the argument after them.
-    private static let switches: Set<String> = ["pinned", "yes", "y", "purge", "no-chsh", "help", "h"]
+    private static let switches: Set<String> = ["pinned", "failed", "yes", "y", "purge", "no-chsh", "help", "h"]
 
     public let subcommand: String?
     public var positional: [String] = []

@@ -35,6 +35,8 @@ public final class SessionRecorder {
     private var lastScreen: [String] = []
     private var firstCommand = FirstCommandDetector()
     private var titleIsFinal = false
+    private var commandLog: CommandLog
+    private var commands: [Command] = []    // new or changed since the last save
 
     public init(shell: String, cwd: String = FileManager.default.currentDirectoryPath, host: String = SessionRecorder.hostName(),
                 pending: PendingLog = PendingLog(), hideSecrets: Bool = true, openStore: @escaping () throws -> SessionStore) {
@@ -45,6 +47,7 @@ public final class SessionRecorder {
         self.openStore = openStore
         self.pending = pending
         secrets = hideSecrets ? SecretFilter() : nil
+        commandLog = CommandLog(sessionID: sessionID, hideSecrets: hideSecrets)
         session = Session(id: sessionID, startedAt: now, endedAt: nil, shell: shell, cwdInitial: cwd, cwdFinal: nil, host: host,
                           status: .active, exitCode: nil, pinned: false, title: nil, bytesIn: 0, bytesOut: 0, lines: 0, pid: getpid())
     }
@@ -178,9 +181,10 @@ public final class SessionRecorder {
         if !databaseFailed {
             do {
                 if store == nil { store = try openStore() }
-                try store!.record(session, events: events, finishedText: finished, screen: screen == lastScreen ? nil : screen)
+                try store!.record(session, events: events, commands: commands, finishedText: finished, screen: screen == lastScreen ? nil : screen)
                 lastScreen = screen
                 events.removeAll()
+                commands.removeAll()
                 return
             } catch {
                 // Stay with the file for the rest of the session: merging rebuilds the search text from all events.
@@ -189,8 +193,9 @@ public final class SessionRecorder {
             }
         }
         do {
-            try pending.append(session, events: events)
+            try pending.append(session, events: events, commands: commands)
             events.removeAll()
+            commands.removeAll()
         } catch {
             Log.error("session \(sessionID) could not be saved: \(error)")
             // Nothing is writable. Keep a bounded amount in memory in case that changes.
@@ -208,10 +213,12 @@ public final class SessionRecorder {
             session.cwdFinal = cwd
             addMeta(SessionMeta(kind: .cwd, path: cwd))
         }
+        let new = commandLog.take(from: sessionDirectory)
+        commands += new
         guard !titleIsFinal else { return }
-        if let command = read("cmd") {
+        if let first = new.first {
             titleIsFinal = true
-            session.title = title(command)
+            session.title = title(first.text)
         } else if session.title == nil, let typed = firstCommand.command {
             session.title = title(typed)
         }

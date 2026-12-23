@@ -61,7 +61,8 @@ struct MenuContentView: View {
     @ViewBuilder
     private func section(_ name: String, _ sessions: [Session], showDay: Bool) -> some View {
         Text(name).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 2)
-        ForEach(sessions) { s in
+        // A pinned session is also listed under its day. Two rows with one id would leave the second blank.
+        ForEach(sessions.map { (key: "\(name)/\($0.id)", session: $0) }, id: \.key) { _, s in
             SessionRow(session: s, accent: accent, showDay: showDay, replay: { dismiss(); model.replay(id: s.id) }, togglePin: { model.togglePin(s) })
         }
     }

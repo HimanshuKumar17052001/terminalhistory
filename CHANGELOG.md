@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Large output slowed the terminal down; recording is now faster and short bursts no longer wait for it.
+- The last screen of tmux and similar programs could not be searched.
+- "Open at login" stayed off after uninstalling and installing again.
+- Tests and `TH_DATA_DIR` runs wrote to the user's own log folder.
+
 ## [0.2.0] - 2026-12-23
 
 The recording core, command line and app were rewritten. Version 0.1 databases are converted on first use.

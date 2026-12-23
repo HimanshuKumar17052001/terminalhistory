@@ -27,6 +27,17 @@ import Testing
         for b in Data(text.utf8) { r.feed(Data([b])) }
         #expect(r.screenText() == whole)
     }
+    /// Whole chunks take a faster path than single bytes; both must give the same text.
+    @Test func chunkSizeDoesNotMatter() {
+        let pool = ["abc", "0123456789", " ", "\r\n", "\r", "\u{8}", "\t", "é", "日", "e\u{301}", "\u{1B}[3D", "\u{1B}[K", "\u{1B}[2A", "\u{1B}[5G", "\u{1B}[31m"]
+        for _ in 0..<200 {
+            let data = Data((0..<120).map { _ in pool.randomElement()! }.joined().utf8), cols = Int.random(in: 2...24)
+            let whole = TerminalRenderer(cols: cols, rows: 6), single = TerminalRenderer(cols: cols, rows: 6)
+            whole.feed(data)
+            for b in data { single.feed(Data([b])) }
+            #expect(whole.takeCommitted() + whole.screenText() == single.takeCommitted() + single.screenText())
+        }
+    }
     @Test func keepsWhatClearWipes() {
         #expect(render("before\r\n\u{1B}[H\u{1B}[2J\u{1B}[3Jafter") == ["before", "after"])
     }
@@ -34,6 +45,8 @@ import Testing
         let vim = "a\r\n\u{1B}[?1049h\u{1B}[2J\u{1B}[Hinside\u{1B}[?1049lb"
         #expect(render(vim) == ["a", "b"])
         #expect(render(vim, full: true).contains("inside"))
+        let tmux = "\u{1B}[?1049hpane\u{1B}[H\u{1B}[2J\u{1B}[?1049l"
+        #expect(render(tmux, full: true).contains("pane"))
     }
     @Test func scrollsLongOutput() {
         let lines = (0..<500).map { "line \($0)" }

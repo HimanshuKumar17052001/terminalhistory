@@ -39,8 +39,12 @@ public enum AppSupport {
 
 /// Appends to `~/Library/Logs/TerminalHistory/<date>.log`, with secrets removed.
 public enum Log {
+    /// Next to the data when that has been moved, so that experiments stay out of the user's own log.
+    nonisolated(unsafe) static var directory = ProcessInfo.processInfo.environment["TH_DATA_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0).appendingPathComponent("logs") }
+        ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/TerminalHistory", isDirectory: true)
+
     public static func error(_ message: String) {
-        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/TerminalHistory", isDirectory: true)
+        let dir = directory
         AppSupport.createPrivateDirectory(dir)
         let now = ISO8601DateFormatter().string(from: Date())
         let fd = open(dir.appendingPathComponent("\(now.prefix(10)).log").path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)

@@ -21,6 +21,7 @@ public final class TerminalRenderer {
     private let indexesFullScreenPrograms: Bool
     private var main = Screen()
     private var alternate: Screen?
+    private var alternateBeforeClear: [String] = []
     private var parser = ANSIParser()
     private var utf8: [UInt8] = []
     private var committed: [String] = []
@@ -78,8 +79,14 @@ public final class TerminalRenderer {
     }
 
     private func put(_ bytes: [UInt8]) {
-        for b in bytes {
-            if utf8.isEmpty && b < 0x80 { put(scalar: UInt32(b)); continue }
+        var i = 0
+        while i < bytes.count {
+            let b = bytes[i]
+            if utf8.isEmpty && b < 0x80 {
+                i = putASCII(bytes, from: i)
+                continue
+            }
+            i += 1
             if b & 0xc0 != 0x80 { utf8.removeAll() }
             if b < 0x80 { put(scalar: UInt32(b)); continue }
             utf8.append(b)
@@ -89,6 +96,26 @@ public final class TerminalRenderer {
             if need > 1, let s = String(bytes: utf8, encoding: .utf8)?.unicodeScalars.first { put(scalar: s.value) }
             utf8.removeAll()
         }
+    }
+
+    /// Writes plain characters up to the end of the line in one step, because nearly all
+    /// output is ASCII. Returns the index of the first byte not written.
+    private func putASCII(_ bytes: [UInt8], from start: Int) -> Int {
+        var end = start
+        withScreen { s in
+            guard !s.pendingWrap else { return }
+            let limit = min(bytes.count, start + cols - s.col)
+            while end < limit, bytes[end] < 0x80 { end += 1 }
+            let n = end - start, col = s.col, row = s.row
+            Self.pad(&s.lines[row], to: col + n)
+            s.lines[row].cells.withUnsafeMutableBufferPointer { cells in
+                for k in 0..<n { cells[col + k] = UInt32(bytes[start + k]) }
+            }
+            if !s.lines[row].marks.isEmpty { for k in 0..<n { s.lines[row].marks[col + k] = nil } }
+            if col + n >= cols { s.col = cols - 1; s.pendingWrap = true } else { s.col = col + n }
+        }
+        if end == start { put(scalar: UInt32(bytes[start])); return start + 1 }
+        return end
     }
 
     private func put(scalar: UInt32) {
@@ -151,6 +178,11 @@ public final class TerminalRenderer {
             main.row = 0
             move(&main, row: row, col: col)
             return
+        }
+        if c.final == UInt8(ascii: "J"), let a = alternate, c.param(0, 0) == 2 || (c.param(0, 0) == 0 && a.row == 0 && a.col == 0) {
+            // tmux and others wipe their screen just before leaving it.
+            let text = Self.nonBlank(a)
+            if !text.isEmpty { alternateBeforeClear = text }
         }
         withScreen { s in
             let n = c.param(0)
@@ -234,7 +266,13 @@ public final class TerminalRenderer {
         guard let screen = alternate else { return }
         alternate = nil
         guard indexesFullScreenPrograms else { return }
-        committed += screen.lines.map { Self.trimmed(Self.string($0)) }.filter { !$0.isEmpty }
+        let text = Self.nonBlank(screen)
+        committed += text.isEmpty ? alternateBeforeClear : text
+        alternateBeforeClear = []
+    }
+
+    private static func nonBlank(_ screen: Screen) -> [String] {
+        screen.lines.map { trimmed(string($0)) }.filter { !$0.isEmpty }
     }
 
     private static func pad(_ line: inout Line, to count: Int) {
@@ -242,6 +280,9 @@ public final class TerminalRenderer {
     }
 
     private static func string(_ line: Line) -> String {
+        if line.marks.isEmpty && line.cells.allSatisfy({ $0 < 0x80 }) {
+            return String(decoding: line.cells.lazy.map { $0 == 0 ? 0x20 : UInt8(truncatingIfNeeded: $0) }, as: UTF8.self)
+        }
         var s = String.UnicodeScalarView()
         for (i, c) in line.cells.enumerated() where c != wideTail {
             s.append(c == 0 ? " " : Unicode.Scalar(c) ?? " ")

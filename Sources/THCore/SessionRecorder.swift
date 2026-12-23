@@ -7,7 +7,7 @@ public final class SessionRecorder {
     /// Printed around a replay so that watching an old session does not record it a second time.
     static let pauseMarker = Array("\u{1B}]6973;th-pause\u{07}".utf8)
     static let resumeMarker = Array("\u{1B}]6973;th-resume\u{07}".utf8)
-    private static let maxBacklog = 8 * 1024 * 1024
+    private static let maxBacklog = 32 * 1024 * 1024
 
     public let sessionID: String
     /// Private directory where the shell hook reports the working directory and first command.
@@ -70,7 +70,7 @@ public final class SessionRecorder {
         enqueue(data.count) { [self] in
             session.bytesOut += Int64(data.count)
             let visible = removingPausedParts(data)
-            session.lines += Int64(visible.reduce(0) { $1 == 0x0a ? $0 + 1 : $0 })
+            session.lines += Int64(visible.withUnsafeBytes { bytes in bytes.reduce(0) { $1 == 0x0a ? $0 + 1 : $0 } })
             if !visible.isEmpty { closeInput(ts); out.append(visible); renderer.feed(visible) }
             if out.count >= 32 * 1024 { flush() } else { scheduleFlush() }
         }

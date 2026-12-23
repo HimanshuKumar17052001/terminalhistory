@@ -30,7 +30,7 @@ import Testing
         let dir = TempDir(), r = recorder(dir)
         r.appendInput(Data("cd Dev\t\r".utf8), hidden: false)
         try Data("/tmp/x y\n".utf8).write(to: r.sessionDirectory.appendingPathComponent("cwd"))
-        try Data("cd Developer\n".utf8).write(to: r.sessionDirectory.appendingPathComponent("cmd"))
+        try Data("S\01\05\0/\0cd Developer\0".utf8).write(to: r.sessionDirectory.appendingPathComponent("commands"))
         r.finish(exitCode: 0)
         let s = try dir.store().session(id: r.sessionID)
         #expect(s?.title == "cd Developer" && s?.cwdFinal == "/tmp/x y")
@@ -44,6 +44,7 @@ import Testing
     @Test func databaseFailureLosesNothing() throws {
         let dir = TempDir(), r = recorder(dir, fail: true), pending = PendingLog(directory: dir.file("wal"))
         r.start()
+        try Data("S\01\05\0/\0make precious\0E\01\07\02\0".utf8).write(to: r.sessionDirectory.appendingPathComponent("commands"))
         r.appendOutput(Data("precious\r\n".utf8))
         r.finish(exitCode: 0)
         #expect(pending.files().count == 1)
@@ -51,6 +52,7 @@ import Testing
         #expect(pending.merge(into: store) == 0)
         #expect(try all(store, r.sessionID, .out) == "precious\r\n")
         #expect(try Search(store: store).query("precious", limit: 1).count == 1)
+        #expect(try store.commands(failedOnly: true, limit: 5).map(\.text) == ["make precious"])
         #expect(pending.files().isEmpty)
     }
 }

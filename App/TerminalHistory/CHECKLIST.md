@@ -32,6 +32,7 @@ Run before each release. ✓ = pass, ✗ = fail, blank = not tested.
 ## Search
 - [ ] Cmd-F or Search… opens window
 - [ ] Type "k8s" → matching sessions shown
+- [ ] Commands tab: run `false`, it shows as failed; the copy button copies it
 - [ ] Click a result → opens replay in chosen terminal
 
 ## Preferences

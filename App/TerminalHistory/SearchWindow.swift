@@ -42,22 +42,41 @@ enum SessionsWindow {
 }
 
 struct SearchView: View {
+    private enum Scope { case screen, commands }
+    /// Everything the results depend on.
+    private struct Request: Equatable { var text: String, scope: Scope, failedOnly: Bool }
+
     @ObservedObject var model: AppModel
     @State private var query = ""
+    @State private var scope = Scope.screen
+    @State private var failedOnly = false
     @State private var results: [SearchResult] = []
-    @State private var searchedFor = ""
+    @State private var commands: [Command] = []
+    @State private var shown: Request?
     @FocusState private var focused: Bool
+
+    private var request: Request { Request(text: query.trimmingCharacters(in: .whitespaces), scope: scope, failedOnly: failedOnly) }
 
     var body: some View {
         VStack(spacing: 0) {
-            TextField("Search everything that was on screen", text: $query)
-                .textFieldStyle(.roundedBorder).font(.title3).padding(10).focused($focused)
+            TextField(scope == .screen ? "Search everything that was on screen" : "Search the commands you ran", text: $query)
+                .textFieldStyle(.roundedBorder).font(.title3).padding([.horizontal, .top], 10).focused($focused)
+            HStack {
+                Picker("Search in", selection: $scope) {
+                    Text("Screen text").tag(Scope.screen)
+                    Text("Commands").tag(Scope.commands)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                Spacer()
+                if scope == .commands { Toggle("Only failed", isOn: $failedOnly) }
+            }
+            .padding(10)
             if let p = model.problem { Text(p).font(.callout).foregroundStyle(.orange).padding(.horizontal, 10).padding(.bottom, 6) }
-            if results.isEmpty {
+            if scope == .screen ? results.isEmpty : commands.isEmpty {
                 Spacer()
-                Text(searchedFor.isEmpty ? "Type a command or some output." : "Nothing found for “\(searchedFor)”.").foregroundStyle(.secondary)
+                Text(emptyText).foregroundStyle(.secondary)
                 Spacer()
-            } else {
+            } else if scope == .screen {
                 List(results) { r in
                     Button { model.replay(id: r.sessionID) } label: {
                         VStack(alignment: .leading, spacing: 3) {
@@ -74,22 +93,41 @@ struct SearchView: View {
                     .buttonStyle(.plain)
                     .help("Replay in a new terminal window")
                 }
+            } else {
+                List(commands) { c in CommandRow(command: c) { model.replay(id: c.sessionID) } }
             }
         }
         .frame(minWidth: 400, minHeight: 280)
         .onAppear { focused = true }
-        .task(id: query) {
+        .task(id: request) {
+            let r = request
             // Wait for a pause in typing; a new key press cancels this task.
-            try? await Task.sleep(nanoseconds: 200_000_000)
+            if r.text != shown?.text { try? await Task.sleep(nanoseconds: 200_000_000) }
             guard !Task.isCancelled else { return }
-            let q = query.trimmingCharacters(in: .whitespaces)
-            guard !q.isEmpty else { results = []; searchedFor = ""; return }
-            model.search(q) { found in
-                guard q == query.trimmingCharacters(in: .whitespaces) else { return }
-                results = found
-                searchedFor = q
+            if r.scope == .commands {
+                model.commands(r.text, failedOnly: r.failedOnly) { found in
+                    guard r == request else { return }
+                    commands = found
+                    shown = r
+                }
+            } else if r.text.isEmpty {
+                results = []
+                shown = r
+            } else {
+                model.search(r.text) { found in
+                    guard r == request else { return }
+                    results = found
+                    shown = r
+                }
             }
         }
+    }
+
+    private var emptyText: String {
+        guard let shown, shown.scope == scope else { return "" }
+        if !shown.text.isEmpty { return "Nothing found for “\(shown.text)”." }
+        if scope == .screen { return "Type a command or some output." }
+        return shown.failedOnly ? "No failed commands." : "Commands appear here as you run them in new terminal windows."
     }
 
     /// Shows «matches» in bold.
@@ -104,5 +142,51 @@ struct SearchView: View {
             }
         }
         return text
+    }
+}
+
+private struct CommandRow: View {
+    let command: Command
+    let replay: () -> Void
+    @State private var copied = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: replay) {
+                HStack(spacing: 8) {
+                    Image(systemName: icon).foregroundStyle(command.failed ? Color.red : .secondary).frame(width: 16)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(SessionFormat.oneLine(command)).font(.system(.body, design: .monospaced)).lineLimit(2)
+                        Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Replay its session in a new terminal window")
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(command.text, forType: .string)
+                copied = true
+            } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").foregroundStyle(.secondary).frame(width: 16) }
+                .buttonStyle(.plain).help("Copy the command").accessibilityLabel("Copy the command")
+        }
+        .padding(.vertical, 3)
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            copied = false
+        }
+    }
+
+    private var icon: String { command.exitCode == nil ? "minus" : command.failed ? "xmark.circle.fill" : "checkmark" }
+
+    private var detail: String {
+        var parts = [Date(timeIntervalSince1970: Double(command.startedAt) / 1000).formatted(date: .abbreviated, time: .shortened)]
+        if let d = SessionFormat.duration(command) { parts.append(d) }
+        if let code = command.exitCode, code != 0 { parts.append("exit \(code)") }
+        parts.append((command.cwd as NSString).abbreviatingWithTildeInPath)
+        return parts.joined(separator: " · ")
     }
 }

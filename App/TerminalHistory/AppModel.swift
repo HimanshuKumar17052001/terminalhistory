@@ -91,6 +91,10 @@ final class AppModel: ObservableObject {
         withStore({ try Search(store: $0).query(query, limit: 50) }, then: then)
     }
 
+    func commands(_ query: String, failedOnly: Bool, then: @escaping @MainActor ([Command]) -> Void) {
+        withStore({ try $0.commands(matching: query, failedOnly: failedOnly, limit: 100) }, then: then)
+    }
+
     /// Applies retention. Without `report` it does so at most once a day.
     func prune(report: (@MainActor (String) -> Void)? = nil) {
         let policy = Config().retention, always = report != nil

@@ -28,10 +28,13 @@ struct SecretScanner {
     }
 
     static func mask(_ text: String) -> String {
-        var bytes = Array(text.utf8)
         var scanner = SecretScanner()
-        for r in scanner.scan(bytes) { for i in r { bytes[i] = UInt8(ascii: "*") } }
-        return String(decoding: bytes, as: UTF8.self)
+        let lines = text.utf8.split(separator: 0x0a, omittingEmptySubsequences: false).map { line in
+            var bytes = Array(line)
+            for r in scanner.scan(bytes) { for i in r { bytes[i] = UInt8(ascii: "*") } }
+            return String(decoding: bytes, as: UTF8.self)
+        }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: - Private keys

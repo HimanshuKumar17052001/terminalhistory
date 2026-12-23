@@ -66,7 +66,7 @@ public enum SessionStoreError: Error, CustomStringConvertible {
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 public final class SessionStore {
-    public static let schemaVersion = 2
+    public static let schemaVersion = 3
     private var db: OpaquePointer?
     public let url: URL
 
@@ -221,6 +221,16 @@ public final class SessionStore {
     END;
     """
 
+    private static let schemaV3 = """
+    CREATE TABLE commands (
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      seq INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, exit_code INTEGER,
+      cwd TEXT NOT NULL, text TEXT NOT NULL,
+      PRIMARY KEY (session_id, seq)
+    );
+    CREATE INDEX idx_commands_started ON commands(started_at DESC);
+    """
+
     private func currentVersion() throws -> Int {
         let hasMeta = try !query("SELECT 1 FROM sqlite_master WHERE name='meta'", [], { _ in }).isEmpty
         return hasMeta ? Int(try metaValue("schema_version") ?? "") ?? 0 : 0
@@ -232,18 +242,23 @@ public final class SessionStore {
         if version == Self.schemaVersion { return }
         try transaction {
             // Another process may have migrated while we waited for the lock.
-            guard try currentVersion() < Self.schemaVersion else { return }
-            try exec(Self.schema)
-            try exec(Self.schemaV2)
-            // Version 1 could leave events behind without their session.
-            try exec("DELETE FROM events WHERE session_id NOT IN (SELECT id FROM sessions)")
-            for id in try query("SELECT DISTINCT session_id FROM events", [], { $0.text(0) }) {
-                for (seq, raw) in try query("SELECT seq,data FROM events WHERE session_id=?", [.text(id)], { ($0.int(0), $0.blob(1)) }) {
-                    try run("UPDATE events SET data=? WHERE session_id=? AND seq=?", [.blob(try GzipCodec.compress(raw)), .text(id), .int(seq)])
-                }
-                try reindex(id)
+            let version = try currentVersion()
+            if version < 2 { try migrateToVersion2() }
+            if version < 3 { try exec(Self.schemaV3) }
+            if version < Self.schemaVersion { try setMeta("schema_version", String(Self.schemaVersion)) }
+        }
+    }
+
+    private func migrateToVersion2() throws {
+        try exec(Self.schema)
+        try exec(Self.schemaV2)
+        // Version 1 could leave events behind without their session.
+        try exec("DELETE FROM events WHERE session_id NOT IN (SELECT id FROM sessions)")
+        for id in try query("SELECT DISTINCT session_id FROM events", [], { $0.text(0) }) {
+            for (seq, raw) in try query("SELECT seq,data FROM events WHERE session_id=?", [.text(id)], { ($0.int(0), $0.blob(1)) }) {
+                try run("UPDATE events SET data=? WHERE session_id=? AND seq=?", [.blob(try GzipCodec.compress(raw)), .text(id), .int(seq)])
             }
-            try setMeta("schema_version", String(Self.schemaVersion))
+            try reindex(id)
         }
     }
 
@@ -322,10 +337,11 @@ public final class SessionStore {
 
     /// Saves one batch from a live recording. All of it is stored, or none of it.
     /// `screen` is the text that may still change; it replaces the previous one.
-    public func record(_ session: Session, events: [Event], finishedText: [String], screen: [String]?) throws {
+    public func record(_ session: Session, events: [Event], commands: [Command] = [], finishedText: [String], screen: [String]?) throws {
         try transaction {
             try insertSession(session)
             try appendEvents(sessionID: session.id, events: events)
+            try save(commands)
             try addText(session.id, finishedText, isScreen: false)
             if let screen {
                 try run("DELETE FROM session_text WHERE session_id=? AND is_screen=1", [.text(session.id)])
@@ -341,11 +357,22 @@ public final class SessionStore {
     }
 
     /// Adds a session that was saved outside the database, then rebuilds its search text.
-    public func importSession(_ session: Session, events: [Event]) throws {
+    public func importSession(_ session: Session, events: [Event], commands: [Command] = []) throws {
         try transaction {
             try insertSession(session)
             try appendEvents(sessionID: session.id, events: events)
+            try save(commands)
             try reindex(session.id)
+        }
+    }
+
+    private func save(_ commands: [Command]) throws {
+        for c in commands {
+            try run("""
+            INSERT INTO commands(session_id,seq,started_at,ended_at,exit_code,cwd,text) VALUES(?,?,?,?,?,?,?)
+            ON CONFLICT(session_id,seq) DO UPDATE SET ended_at=excluded.ended_at, exit_code=excluded.exit_code
+            """, [.text(c.sessionID), .int(Int64(c.seq)), .int(Int64(c.startedAt)), .int(c.endedAt.map { Int64($0) }),
+                  .int(c.exitCode.map(Int64.init)), .text(c.cwd), .text(c.text)])
         }
     }
 
@@ -434,6 +461,29 @@ public final class SessionStore {
     }
 
     // MARK: - Search
+
+    /// Commands containing every word of `query`, newest first. `directories` also covers the folders inside them.
+    public func commands(matching query: String = "", failedOnly: Bool = false, directories: [String] = [], from: UInt64 = 0, limit: Int) throws -> [Command] {
+        var clause = "WHERE started_at >= ?", values: [Value] = [.int(Int64(from))]
+        for word in query.split(whereSeparator: \.isWhitespace) {
+            clause += " AND text LIKE ? ESCAPE '\\'"
+            let escaped = word.map { "\\%_".contains($0) ? "\\\($0)" : String($0) }.joined()
+            values.append(.text("%\(escaped)%"))
+        }
+        if failedOnly { clause += " AND exit_code != 0" }
+        if !directories.isEmpty {
+            clause += " AND (" + directories.map { _ in "cwd = ? OR substr(cwd, 1, length(?)) = ?" }.joined(separator: " OR ") + ")"
+            for d in directories {
+                let inside = d.hasSuffix("/") ? d : d + "/"
+                values += [.text(d), .text(inside), .text(inside)]
+            }
+        }
+        values.append(.int(Int64(max(0, limit))))
+        return try self.query("SELECT session_id,seq,started_at,ended_at,exit_code,cwd,text FROM commands \(clause) ORDER BY started_at DESC, session_id DESC, seq DESC LIMIT ?", values) { r in
+            Command(sessionID: r.text(0), seq: Int(r.int(1)), startedAt: r.time(2), endedAt: r.isNull(3) ? nil : r.time(3),
+                    exitCode: r.isNull(4) ? nil : Int32(truncatingIfNeeded: r.int(4)), cwd: r.text(5), text: r.text(6))
+        }
+    }
 
     /// Best matching passage per session, newest session first.
     func search(match: String, limit: Int) throws -> [SearchResult] {

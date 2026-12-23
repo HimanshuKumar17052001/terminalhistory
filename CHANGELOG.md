@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Passwords, keys and tokens are replaced with `*` before a session is saved. Turn it off in Preferences or with `th config set hide_secrets off`. Earlier sessions are not changed. The line being typed is now saved when it is complete.
+- Command history: every command with its folder, duration and exit code, in the search window and with `th commands`. Needs the updated shell hook, which `install.sh` puts in place. In fish it has not been tested.
 - Delete a session from the menu or with `th delete`. Its text is also overwritten in the database file. Running sessions cannot be deleted.
 - GitHub builds and tests every pull request.
 - An app icon, and a menu bar icon to match.

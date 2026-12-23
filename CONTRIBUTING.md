@@ -48,7 +48,7 @@ Two rules matter most, because `th` is people's login shell:
 ## Things to work on
 
 **Good first issues**
-- Filter the list by folder, or show only failed sessions
+- Filter commands by folder in the search window
 - Delete a session from the search window
 - Recognise more kinds of secrets in `SecretScanner.swift`
 - Replay in Alacritty, kitty or WezTerm
@@ -56,7 +56,7 @@ Two rules matter most, because `th` is people's login shell:
 **Bigger**
 - Leave out chosen folders or commands
 - Play a session back at its original speed
-- Search each command on its own, with its exit code and duration
+- Copy the output of a single command
 - Homebrew formula and a signed, notarised download
 
 ## Reporting a bug

@@ -12,6 +12,7 @@ Never lose a terminal session again. TerminalHistory records every terminal wind
 - **Records by itself** in Terminal, iTerm2, VS Code, JetBrains IDEs, Ghostty, Alacritty, Warp and incoming SSH sessions.
 - **Replays** a session in a new window, then leaves you in a fresh shell in the same folder.
 - **Searches** everything that was on screen.
+- **Lists every command** you ran, with its folder, how long it took and whether it failed.
 - **Hides secrets** such as passwords and API keys before saving.
 - **Stays on your Mac.** No network calls, no third-party packages.
 
@@ -38,6 +39,7 @@ Click a session to replay it, the star to keep it forever, or the bin to delete 
 ```sh
 th list                      # recent sessions
 th search k8s rollout        # find by content
+th commands docker --failed --dir . --days 7   # failed docker commands in this folder, last 7 days
 th replay 4JM                # the last few characters of an id are enough
 th view 4JM                  # print here instead of in a new window
 th pin 4JM                   # keep forever
@@ -45,6 +47,10 @@ th delete 4JM                # delete for good
 th export 4JM --format cast --out demo.cast
 th config set capture off    # pause recording; "on" resumes
 ```
+
+<p align="center"><img src="docs/images/commands.png" width="480" alt="The commands list, with failed commands marked"></p>
+
+Commands are listed for zsh and bash, from the first terminal opened after installing. Fish support is new and untested. In bash, a command your history settings leave out, such as a repeated one, is not listed.
 
 <p align="center"><img src="docs/images/preferences.png" width="440" alt="Preferences"></p>
 

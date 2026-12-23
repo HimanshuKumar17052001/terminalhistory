@@ -51,6 +51,35 @@ import Testing
         #expect(try store.session(id: "GONE")?.status == .crashed)
         #expect(try store.session(id: "GONE")?.endedAt == now + 1000)
     }
+    @Test func erasedSessionsLeaveNothingInTheFiles() throws {
+        let dir = TempDir(), store = try dir.store()
+        let recorder = try dir.store()   // another terminal keeps the database open
+        var s = makeSession("GONE", pinned: true)
+        s.title = "zebratitle"
+        try store.add(s, output: "zebraword and more\r\n")
+        for i in 0..<20 { try recorder.add(makeSession("KEEP\(i)"), output: "other text \(i)\r\n") }
+        func onDisk(_ word: String) throws -> Bool {
+            try ["store.sqlite", "store.sqlite-wal"].contains { name in
+                guard FileManager.default.fileExists(atPath: dir.file(name).path) else { return false }
+                return try Data(contentsOf: dir.file(name)).range(of: Data(word.utf8)) != nil
+            }
+        }
+        #expect(try onDisk("zebraword") && onDisk("zebratitle"))
+        try store.erase(ids: ["GONE"])
+        #expect(try !onDisk("zebra"))
+        #expect(try store.events(sessionID: "GONE").isEmpty)
+        #expect(try Search(store: store).query("zebraword", limit: 5).isEmpty)
+        #expect(try Search(store: store).query("other", limit: 50).count == 20)
+        try recorder.add(makeSession("LATER"), output: "still works")
+    }
+    @Test func erasesAllOrNothing() throws {
+        let dir = TempDir(), store = try dir.store()
+        try store.add(makeSession("DONE"))
+        try store.add(makeSession("RUN", status: .active, pid: getpid()))
+        #expect(throws: SessionStoreError.self) { try store.erase(ids: ["DONE", "RUN"]) }
+        #expect(throws: SessionStoreError.self) { try store.erase(ids: ["DONE", "MISSING"]) }
+        #expect(try store.recentSessions(limit: 9).count == 2)
+    }
     @Test func migratesVersion1() throws {
         let dir = TempDir()
         var db: OpaquePointer?

@@ -50,7 +50,7 @@ public struct SearchResult: Equatable, Identifiable {
 }
 
 public enum SessionStoreError: Error, CustomStringConvertible {
-    case openFailed(String), sql(String), newerSchema(Int), notFound(String), ambiguous(String)
+    case openFailed(String), sql(String), newerSchema(Int), notFound(String), ambiguous(String), running(String)
     public var description: String {
         switch self {
         case .openFailed(let m): return "cannot open the session database: \(m)"
@@ -58,6 +58,7 @@ public enum SessionStoreError: Error, CustomStringConvertible {
         case .newerSchema(let v): return "the database was written by a newer version (schema \(v))"
         case .notFound(let id): return "no such session: \(id)"
         case .ambiguous(let id): return "'\(id)' matches more than one session"
+        case .running(let id): return "session \(id) is still running. Close its window first"
         }
     }
 }
@@ -405,6 +406,24 @@ public final class SessionStore {
     public func deleteSessions(ids: [String]) throws {
         guard !ids.isEmpty else { return }
         try transaction { for id in ids { try run("DELETE FROM sessions WHERE id=?", [.text(id)]) } }
+    }
+
+    /// Deletes sessions the user picked, pinned or not: all of them, or none if one is still
+    /// running, because its recorder would write it back. They may be deleted for what they
+    /// contain, so the text is also overwritten in the file and removed from the search index.
+    public func erase(ids: [String]) throws {
+        try exec("PRAGMA secure_delete = ON")
+        try transaction {
+            for id in ids {
+                guard let s = try session(id: id) else { throw SessionStoreError.notFound(id) }
+                guard s.status != .active else { throw SessionStoreError.running(id) }
+                try run("DELETE FROM sessions WHERE id=?", [.text(id)])
+            }
+            // Until its parts are merged, the index keeps deleted words and only marks them.
+            try exec("INSERT INTO events_fts(events_fts) VALUES('optimize')")
+        }
+        // Old pages stay in the write-ahead log until it is emptied. If a reader is in the way, a later write does it.
+        try? exec("PRAGMA wal_checkpoint(TRUNCATE)")
     }
 
     /// Returns freed space to the disk.

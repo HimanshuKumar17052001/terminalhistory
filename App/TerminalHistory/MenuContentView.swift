@@ -63,7 +63,7 @@ struct MenuContentView: View {
         Text(name).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 2)
         // A pinned session is also listed under its day. Two rows with one id would leave the second blank.
         ForEach(sessions.map { (key: "\(name)/\($0.id)", session: $0) }, id: \.key) { _, s in
-            SessionRow(session: s, accent: accent, showDay: showDay, replay: { dismiss(); model.replay(id: s.id) }, togglePin: { model.togglePin(s) })
+            SessionRow(session: s, accent: accent, showDay: showDay, replay: { dismiss(); model.replay(id: s.id) }, togglePin: { model.togglePin(s) }, delete: { model.delete(s) })
         }
     }
 
@@ -84,9 +84,33 @@ private struct SessionRow: View {
     let showDay: Bool
     let replay: () -> Void
     let togglePin: () -> Void
+    let delete: () -> Void
     @State private var hovering = false
+    @State private var confirming = false
 
     var body: some View {
+        // Asked in the row itself: a dialog would take the focus and close the menu behind it.
+        Group { if confirming { confirmation } else { row } }
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 5).fill(confirming ? Color.red.opacity(0.12) : Color.primary.opacity(hovering ? 0.08 : 0)))
+            .onHover { hovering = $0 }
+            .onDisappear { confirming = false }
+    }
+
+    private var confirmation: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(session.pinned ? "Delete this pinned session for good?" : "Delete this session for good?")
+                Text(SessionFormat.title(session)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button("Cancel") { confirming = false }
+            Button("Delete", role: .destructive) { confirming = false; delete() }
+        }
+        .controlSize(.small)
+    }
+
+    private var row: some View {
         HStack(spacing: 8) {
             Button(action: replay) {
                 HStack(spacing: 8) {
@@ -102,6 +126,11 @@ private struct SessionRow: View {
             }
             .buttonStyle(.plain)
             .help("Replay in a new terminal window")
+            // A running session would be written back by its recorder.
+            if hovering && session.status != .active {
+                Button { confirming = true } label: { Image(systemName: "trash").foregroundStyle(.secondary) }
+                    .buttonStyle(.plain).help("Delete").accessibilityLabel("Delete")
+            }
             Button(action: togglePin) {
                 Image(systemName: session.pinned ? "star.fill" : "star").foregroundStyle(session.pinned ? accent : .secondary)
             }
@@ -110,9 +139,9 @@ private struct SessionRow: View {
             .help(session.pinned ? "Unpin" : "Pin: keep this session forever")
             .accessibilityLabel(session.pinned ? "Unpin" : "Pin")
         }
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(hovering ? 0.08 : 0)))
-        .onHover { hovering = $0 }
+        .contextMenu {
+            Button("Delete…") { confirming = true }.disabled(session.status == .active)
+        }
     }
 
     private var detail: String {

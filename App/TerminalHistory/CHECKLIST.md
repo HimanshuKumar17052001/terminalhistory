@@ -24,6 +24,7 @@ Run before each release. ✓ = pass, ✗ = fail, blank = not tested.
 - [ ] ANSI colors preserved in replay (run `ls -G` in original)
 - [ ] Pinned session appears in Pinned section
 - [ ] Star button toggles pin/unpin
+- [ ] Bin button asks in the row, then the session is gone; running sessions have no bin
 - [ ] Replay into iTerm2 if installed
 - [ ] Replay into Warp if installed (URL scheme test)
 - [ ] Replay into custom terminal if configured

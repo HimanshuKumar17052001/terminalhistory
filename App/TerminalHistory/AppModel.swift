@@ -74,6 +74,11 @@ final class AppModel: ObservableObject {
         withStore({ try $0.setPinned(s.id, pinned: !s.pinned) }, then: { self.refresh() })
     }
 
+    func delete(_ s: Session) {
+        problem = nil
+        withStore({ try $0.erase(ids: [s.id]) }, then: { self.refresh() })
+    }
+
     func replay(id: String) {
         problem = nil
         let config = Config()

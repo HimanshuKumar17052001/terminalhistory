@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-23
+
+The recording core, command line and app were rewritten. Version 0.1 databases are converted on first use.
+
+### Fixed
+
+- New terminals closed at once: the settings file written by `install.sh` could not be read, so `th` tried to start itself. Installing twice also saved `th` as the shell to start.
+- `th` crashed if the source folder it was built from was moved or cleaned.
+- Programs that run `$SHELL -c …` (ssh, scp, editors) got a help text instead of their command.
+- Typing did not work properly: the terminal was not in raw mode, and window size changes were ignored.
+- Closing a window left the session "active" forever. Now it is saved, and dead sessions are detected.
+- Session titles were the first key pressed. They are now the first command.
+- Deleting sessions failed, so retention never worked. When over the size limit it would have tried to delete everything.
+- Search failed on `-`, `:` and quotes, showed no passages, and missed coloured or edited text.
+- Replay failed for most sessions, because the whole session was put into an AppleScript string. It also typed the answers to old terminal queries into the new shell.
+- `.cast` exports could not be played.
+- `th view` printed a shell script. `--day` was ignored. Pins on older sessions were not shown.
+- Menu bar: stars could not be clicked, windows opened behind others, theme settings did nothing, and macOS could quit the app when idle.
+- `th uninstall` removed `th` even if it was still the login shell, which locked the user out.
+
+### Added
+
+- Passwords typed at hidden prompts are not stored.
+- If the database cannot be written, sessions go to files and are merged later.
+- `th setup` tests `th` before making it the login shell.
+- Ghostty, partial session ids, `th config set capture off`, `TH_DISABLE`.
+
+### Changed
+
+- Replay shows output only. Typed text is already part of the output, so printing it again doubled every command.
+- Warp opens the replay script directly; it has no URL that runs a command.
+- Removed the `swift-testing` package; the copy in the toolchain is used.
+
 ## [0.1.0] - 2026-06-26
 
 Initial release. Personal OSS project, public at https://github.com/HimanshuKumar17052001/terminalhistory.

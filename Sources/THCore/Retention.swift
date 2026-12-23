@@ -22,25 +22,21 @@ public final class Retention {
         self.store = store
         self.policy = policy
     }
-    public func prune() throws -> RetentionResult {
-        var deleted: [String] = []
-        let now = UInt64(Date().timeIntervalSince1970 * 1000)
-        let ageCutoff = now - UInt64(policy.maxAgeDays) * 86_400_000
-        let ageIds = try store.sessionIds(olderThan: ageCutoff, pinned: false)
-        if !ageIds.isEmpty {
-            try store.deleteSessions(ids: ageIds)
-            deleted.append(contentsOf: ageIds)
+
+    /// Deletes sessions that are too old, then the oldest ones until the size limit is met.
+    public func prune(now: Date = Date()) throws -> RetentionResult {
+        let cutoff = now.timeIntervalSince1970 * 1000 - Double(max(1, policy.maxAgeDays)) * 86_400_000
+        var deleted = try store.prunableSessionIDs(olderThan: UInt64(max(0, cutoff)))
+        try store.deleteSessions(ids: deleted)
+        while try store.usedBytes() > policy.maxBytes, let oldest = try store.prunableSessionIDs(limit: 1).first {
+            try store.deleteSessions(ids: [oldest])
+            deleted.append(oldest)
         }
-        var size = try store.totalSizeBytes()
-        if size > policy.maxBytes {
-            let extras = try store.oldestUnpinnedSessions(excluding: Set(deleted), limit: 500)
-            for id in extras {
-                if size <= policy.maxBytes { break }
-                try store.deleteSessions(ids: [id])
-                deleted.append(id)
-                size = try store.totalSizeBytes()
-            }
+        if !deleted.isEmpty {
+            // Fails harmlessly while a recording is being written; the next run will do it.
+            try? store.compact()
         }
-        return RetentionResult(deleted: deleted, remainingBytes: size)
+        try store.setMeta("last_retention_run", String(Int(now.timeIntervalSince1970)))
+        return RetentionResult(deleted: deleted, remainingBytes: try store.usedBytes())
     }
 }

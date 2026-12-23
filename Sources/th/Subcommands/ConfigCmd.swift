@@ -2,41 +2,62 @@ import Foundation
 import THCore
 
 extension Subcommands {
-    public enum ConfigCmd {
-        public static func run(_ p: ArgumentParser) -> Int32 {
-            let cfg = Config(directory: AppSupport.configDirectory())
-            switch p.positional.first {
-            case "get":
-                guard let key = p.positional.dropFirst().first else { return 2 }
-                switch key {
-                case "default_terminal":    print(cfg.defaultTerminal ?? "")
-                case "user_shell":          print(cfg.userShell ?? "")
-                case "previous_shell":      print(cfg.previousShell ?? "")
-                case "retention_max_days":  print(cfg.retention.maxAgeDays)
-                case "retention_max_bytes": print(cfg.retention.maxBytes)
-                case "theme_icon":          print(cfg.theme.iconVariant.rawValue)
-                case "theme_accent":        print(cfg.theme.accentHex)
-                default: FileHandle.standardError.write(Data("config: unknown key\n".utf8)); return 2
-                }
-            case "set":
-                guard let key = p.positional.dropFirst().first,
-                      let val = p.positional.dropFirst().dropFirst().first else { return 2 }
-                var c = cfg
-                switch key {
-                case "default_terminal":    c.defaultTerminal = val
-                case "user_shell":          c.userShell = val
-                case "previous_shell":      c.previousShell = val
-                case "retention_max_days":  c.retention.maxAgeDays = Int(val) ?? c.retention.maxAgeDays
-                case "retention_max_bytes": c.retention.maxBytes = Int64(val) ?? c.retention.maxBytes
-                case "theme_icon":          c.theme.iconVariant = IconVariant(rawValue: val) ?? c.theme.iconVariant
-                case "theme_accent":        c.theme.accentHex = val
-                default: FileHandle.standardError.write(Data("config: unknown key\n".utf8)); return 2
-                }
-                do { try c.save() } catch { FileHandle.standardError.write(Data("config: \(error)\n".utf8)); return 1 }
-            default:
-                FileHandle.standardError.write(Data("config: usage: th config get|set <key> [value]\n".utf8)); return 2
-            }
-            return 0
+    private static let keys = ["default_terminal", "capture", "user_shell", "previous_shell", "retention_max_days", "retention_max_bytes", "theme_icon", "theme_accent"]
+
+    static func config(_ p: ArgumentParser) throws {
+        var c = Config()
+        switch (p.positional.first, p.positional.count) {
+        case (nil, _):
+            for k in keys { print("\(k) = \(try value(k, c))") }
+        case ("get", 2):
+            print(try value(p.positional[1], c))
+        case ("set", 3):
+            try set(p.positional[1], p.positional[2], &c)
+            try c.save()
+        default:
+            throw UsageError(usage: "usage: th config [get <key> | set <key> <value>]\nkeys: \(keys.joined(separator: ", "))")
+        }
+    }
+
+    private static func value(_ key: String, _ c: Config) throws -> String {
+        switch key {
+        case "default_terminal": return c.defaultTerminal ?? "auto"
+        case "capture": return c.captureEnabled ? "on" : "off"
+        case "user_shell": return c.userShell ?? ""
+        case "previous_shell": return c.previousShell ?? ""
+        case "retention_max_days": return "\(c.retention.maxAgeDays)"
+        case "retention_max_bytes": return "\(c.retention.maxBytes)"
+        case "theme_icon": return c.theme.iconVariant.rawValue
+        case "theme_accent": return c.theme.accentHex
+        default: throw UsageError(usage: "unknown setting '\(key)'. Settings: \(keys.joined(separator: ", "))")
+        }
+    }
+
+    private static func set(_ key: String, _ v: String, _ c: inout Config) throws {
+        func bad(_ need: String) -> UsageError { UsageError(usage: "\(key) needs \(need)") }
+        switch key {
+        case "default_terminal":
+            guard v == "auto" || TerminalLauncherRegistry().launcher(for: v) != nil else { throw bad("auto, terminal, iterm, warp, ghostty or a command") }
+            c.defaultTerminal = v == "auto" ? nil : v
+        case "capture":
+            guard ["on", "off"].contains(v) else { throw bad("on or off") }
+            c.captureEnabled = v == "on"
+        case "user_shell", "previous_shell":
+            guard ShellResolver.isUsable(v) else { throw bad("the full path of a shell other than th") }
+            if key == "user_shell" { c.userShell = v } else { c.previousShell = v }
+        case "retention_max_days":
+            guard let n = Int(v), (1...36_500).contains(n) else { throw bad("a number of days") }
+            c.retention.maxAgeDays = n
+        case "retention_max_bytes":
+            guard let n = Int64(v), n > 0 else { throw bad("a number of bytes") }
+            c.retention.maxBytes = n
+        case "theme_icon":
+            guard let i = IconVariant(rawValue: v) else { throw bad(IconVariant.allCases.map(\.rawValue).joined(separator: ", ")) }
+            c.theme.iconVariant = i
+        case "theme_accent":
+            guard v == "system" || v.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil else { throw bad("system or a colour like #0a84ff") }
+            c.theme.accentHex = v
+        default: _ = try value(key, c)
         }
     }
 }

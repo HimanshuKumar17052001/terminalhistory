@@ -1,10 +1,11 @@
+import Darwin
 import Foundation
 import SQLite3
 
-public enum SessionStatus: String { case active, exited, crashed }
-public enum EventDirection: String { case `in`, out, meta }
+public enum SessionStatus: String, Codable { case active, exited, crashed }
+public enum EventDirection: String, Codable { case `in`, out, meta }
 
-public struct Session: Equatable {
+public struct Session: Equatable, Codable, Identifiable {
     public var id: String
     public var startedAt: UInt64
     public var endedAt: UInt64?
@@ -18,315 +19,432 @@ public struct Session: Equatable {
     public var title: String?
     public var bytesIn: Int64
     public var bytesOut: Int64
+    public var lines: Int64 = 0
+    /// Process id of the recorder, used to notice sessions that died without saying so.
+    public var pid: Int32?
 }
 
-public struct Event: Equatable {
+public struct Event: Equatable, Codable {
     public var seq: Int
     public var ts: UInt64
     public var direction: EventDirection
     public var data: Data
 }
 
-public struct SearchResult: Equatable {
+/// Payload of `.meta` events.
+public struct SessionMeta: Codable, Equatable {
+    public enum Kind: String, Codable { case size, cwd, exit }
+    public var kind: Kind
+    public var cols: Int?
+    public var rows: Int?
+    public var path: String?
+    public var code: Int32?
+}
+
+public struct SearchResult: Equatable, Identifiable {
+    public var id: String { sessionID }
     public let sessionID: String
     public let snippet: String
     public let startedAt: UInt64
     public let title: String?
 }
 
-public enum SessionStoreError: Error { case openFailed(Int32), prepareFailed(String), stepFailed(String) }
+public enum SessionStoreError: Error, CustomStringConvertible {
+    case openFailed(String), sql(String), newerSchema(Int), notFound(String), ambiguous(String)
+    public var description: String {
+        switch self {
+        case .openFailed(let m): return "cannot open the session database: \(m)"
+        case .sql(let m): return "database error: \(m)"
+        case .newerSchema(let v): return "the database was written by a newer version (schema \(v))"
+        case .notFound(let id): return "no such session: \(id)"
+        case .ambiguous(let id): return "'\(id)' matches more than one session"
+        }
+    }
+}
 
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 public final class SessionStore {
+    public static let schemaVersion = 2
     private var db: OpaquePointer?
     public let url: URL
 
-    public init(url: URL) throws {
+    public init(url: URL, busyTimeoutMS: Int32 = 3000) throws {
         self.url = url
-        let rc = sqlite3_open_v2(url.path, &db,
-            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil)
-        guard rc == SQLITE_OK else { throw SessionStoreError.openFailed(rc) }
-        exec("PRAGMA journal_mode = WAL;")
-        exec("PRAGMA foreign_keys = ON;")
-        try applySchema()
+        let rc = sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil)
+        guard rc == SQLITE_OK else {
+            let message = db.map { String(cString: sqlite3_errmsg($0)) } ?? "code \(rc)"
+            close()
+            throw SessionStoreError.openFailed(message)
+        }
+        do {
+            sqlite3_busy_timeout(db, busyTimeoutMS)
+            // Sessions hold whatever was on screen, so only the owner may read them.
+            chmod(url.path, 0o600)
+            try enableWAL(timeoutMS: busyTimeoutMS)
+            try exec("PRAGMA synchronous = NORMAL")
+            try exec("PRAGMA foreign_keys = ON")
+            try migrate()
+        } catch {
+            close()
+            throw error
+        }
     }
+
+    /// SQLite ignores the busy timeout for this switch, so several terminals opening
+    /// a new database together would fail without retrying.
+    private func enableWAL(timeoutMS: Int32) throws {
+        let deadline = Date().addingTimeInterval(Double(timeoutMS) / 1000)
+        while true {
+            let rc = sqlite3_exec(db, "PRAGMA journal_mode = WAL", nil, nil, nil)
+            if rc == SQLITE_OK { return }
+            guard rc == SQLITE_BUSY, Date() < deadline else { throw error() }
+            usleep(UInt32.random(in: 2_000...20_000))
+        }
+    }
+
     deinit { close() }
+
     public func close() {
-        if db != nil { sqlite3_close(db); db = nil }
+        sqlite3_close_v2(db)
+        db = nil
     }
 
-    private func exec(_ sql: String) {
-        var err: UnsafeMutablePointer<CChar>?
-        sqlite3_exec(db, sql, nil, nil, &err)
-        if err != nil { sqlite3_free(err) }
+    // MARK: - SQL helpers
+
+    private enum Value { case text(String?), int(Int64?), blob(Data) }
+
+    private struct Row {
+        let stmt: OpaquePointer
+        func isNull(_ i: Int32) -> Bool { sqlite3_column_type(stmt, i) == SQLITE_NULL }
+        func text(_ i: Int32) -> String { sqlite3_column_text(stmt, i).map { String(cString: $0) } ?? "" }
+        func optionalText(_ i: Int32) -> String? { isNull(i) ? nil : text(i) }
+        func int(_ i: Int32) -> Int64 { sqlite3_column_int64(stmt, i) }
+        func time(_ i: Int32) -> UInt64 { UInt64(max(0, int(i))) }
+        func blob(_ i: Int32) -> Data {
+            guard let p = sqlite3_column_blob(stmt, i) else { return Data() }
+            return Data(bytes: p, count: Int(sqlite3_column_bytes(stmt, i)))
+        }
     }
 
-    private func applySchema() throws {
-        guard let schemaURL = Bundle.module.url(forResource: "Schema", withExtension: "sql"),
-              let schema = try? String(contentsOf: schemaURL, encoding: .utf8) else { return }
-        exec(schema)
+    private func error() -> SessionStoreError { .sql(db.map { String(cString: sqlite3_errmsg($0)) } ?? "closed") }
+
+    private func exec(_ sql: String) throws {
+        guard db != nil, sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw error() }
     }
 
-    public func insertSession(_ s: Session) throws {
-        let sql = """
-        INSERT INTO sessions(id,started_at,ended_at,shell,cwd_initial,cwd_final,host,status,exit_code,pinned,title,bytes_in,bytes_out)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """
+    @discardableResult
+    private func query<T>(_ sql: String, _ values: [Value] = [], _ map: (Row) throws -> T) throws -> [T] {
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            throw SessionStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
-        }
+        guard db != nil, sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { throw error() }
         defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, s.id, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_int64(stmt, 2, Int64(s.startedAt))
-        if let e = s.endedAt { sqlite3_bind_int64(stmt, 3, Int64(e)) } else { sqlite3_bind_null(stmt, 3) }
-        sqlite3_bind_text(stmt, 4, s.shell, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 5, s.cwdInitial, -1, SQLITE_TRANSIENT)
-        if let c = s.cwdFinal { sqlite3_bind_text(stmt, 6, c, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(stmt, 6) }
-        sqlite3_bind_text(stmt, 7, s.host, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 8, s.status.rawValue, -1, SQLITE_TRANSIENT)
-        if let c = s.exitCode { sqlite3_bind_int(stmt, 9, c) } else { sqlite3_bind_null(stmt, 9) }
-        sqlite3_bind_int(stmt, 10, s.pinned ? 1 : 0)
-        if let t = s.title { sqlite3_bind_text(stmt, 11, t, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(stmt, 11) }
-        sqlite3_bind_int64(stmt, 12, s.bytesIn)
-        sqlite3_bind_int64(stmt, 13, s.bytesOut)
-        guard sqlite3_step(stmt) == SQLITE_DONE else {
-            throw SessionStoreError.stepFailed(String(cString: sqlite3_errmsg(db)))
-        }
-    }
-
-    public func session(id: String) throws -> Session? {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT * FROM sessions WHERE id=?", -1, &stmt, nil) == SQLITE_OK else {
-            throw SessionStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
-        }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, id, -1, SQLITE_TRANSIENT)
-        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
-        return sessionFromRow(stmt!)
-    }
-
-    private func sessionFromRow(_ stmt: OpaquePointer) -> Session {
-        return Session(
-            id: String(cString: sqlite3_column_text(stmt, 0)),
-            startedAt: UInt64(sqlite3_column_int64(stmt, 1)),
-            endedAt: sqlite3_column_type(stmt, 2) == SQLITE_NULL ? nil : UInt64(sqlite3_column_int64(stmt, 2)),
-            shell: String(cString: sqlite3_column_text(stmt, 3)),
-            cwdInitial: String(cString: sqlite3_column_text(stmt, 4)),
-            cwdFinal: sqlite3_column_type(stmt, 5) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 5)),
-            host: String(cString: sqlite3_column_text(stmt, 6)),
-            status: SessionStatus(rawValue: String(cString: sqlite3_column_text(stmt, 7))) ?? .exited,
-            exitCode: sqlite3_column_type(stmt, 8) == SQLITE_NULL ? nil : sqlite3_column_int(stmt, 8),
-            pinned: sqlite3_column_int(stmt, 9) != 0,
-            title: sqlite3_column_type(stmt, 10) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 10)),
-            bytesIn: sqlite3_column_int64(stmt, 11),
-            bytesOut: sqlite3_column_int64(stmt, 12)
-        )
-    }
-
-    public func appendEvents(sessionID: String, events: [Event]) throws {
-        sqlite3_exec(db, "BEGIN", nil, nil, nil)
-        defer { sqlite3_exec(db, "COMMIT", nil, nil, nil) }
-        for e in events {
-            var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, "INSERT INTO events(session_id,seq,ts,direction,data) VALUES(?,?,?,?,?)", -1, &stmt, nil) == SQLITE_OK else {
-                throw SessionStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
-            }
-            defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_text(stmt, 1, sessionID, -1, SQLITE_TRANSIENT)
-            sqlite3_bind_int(stmt, 2, Int32(e.seq))
-            sqlite3_bind_int64(stmt, 3, Int64(e.ts))
-            sqlite3_bind_text(stmt, 4, e.direction.rawValue, -1, SQLITE_TRANSIENT)
-            // Store raw event bytes (UTF-8 text). The FTS trigger indexes
-            // these directly via CAST(data AS TEXT); no compression in v1
-            // because the FTS index needs searchable plaintext.
-            e.data.withUnsafeBytes { raw in
-                if let base = raw.baseAddress {
-                    sqlite3_bind_blob(stmt, 5, base, Int32(e.data.count), SQLITE_TRANSIENT)
+        for (n, v) in values.enumerated() {
+            let i = Int32(n + 1)
+            switch v {
+            case .text(let s?): sqlite3_bind_text(stmt, i, s, -1, SQLITE_TRANSIENT)
+            case .int(let x?): sqlite3_bind_int64(stmt, i, x)
+            case .text(nil), .int(nil): sqlite3_bind_null(stmt, i)
+            case .blob(let d):
+                if d.isEmpty { sqlite3_bind_zeroblob(stmt, i, 0) } else {
+                    _ = d.withUnsafeBytes { sqlite3_bind_blob64(stmt, i, $0.baseAddress, sqlite3_uint64($0.count), SQLITE_TRANSIENT) }
                 }
             }
-            guard sqlite3_step(stmt) == SQLITE_DONE else {
-                throw SessionStoreError.stepFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        var out: [T] = []
+        while true {
+            switch sqlite3_step(stmt) {
+            case SQLITE_ROW: out.append(try map(Row(stmt: stmt)))
+            case SQLITE_DONE: return out
+            default: throw error()
             }
         }
+    }
+
+    private func run(_ sql: String, _ values: [Value] = []) throws { try query(sql, values) { _ in } }
+
+    private func transaction(_ body: () throws -> Void) throws {
+        try exec("BEGIN IMMEDIATE")
+        do {
+            try body()
+            try exec("COMMIT")
+        } catch {
+            try? exec("ROLLBACK")
+            throw error
+        }
+    }
+
+    // MARK: - Schema
+
+    private static let schema = """
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, ended_at INTEGER, shell TEXT NOT NULL,
+      cwd_initial TEXT NOT NULL, cwd_final TEXT, host TEXT NOT NULL,
+      status TEXT NOT NULL,                       -- active|exited|crashed
+      exit_code INTEGER, pinned INTEGER NOT NULL DEFAULT 0,
+      title TEXT,                                 -- first command
+      bytes_in INTEGER NOT NULL DEFAULT 0, bytes_out INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at DESC);
+    CREATE TABLE IF NOT EXISTS events (
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      seq INTEGER NOT NULL, ts INTEGER NOT NULL, direction TEXT NOT NULL,
+      data BLOB NOT NULL,                         -- compressed raw bytes
+      PRIMARY KEY (session_id, seq)
+    );
+    CREATE TABLE IF NOT EXISTS meta ( key TEXT PRIMARY KEY, value TEXT NOT NULL );
+    """
+
+    /// Version 2 indexes rendered text instead of raw escape codes, in a form that
+    /// supports snippets and deletion (version 1 supported neither).
+    private static let schemaV2 = """
+    ALTER TABLE sessions ADD COLUMN lines INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sessions ADD COLUMN pid INTEGER;
+    DROP TRIGGER IF EXISTS events_ai;
+    DROP TRIGGER IF EXISTS events_ad;
+    DROP TABLE IF EXISTS events_fts;
+    CREATE TABLE session_text (
+      id INTEGER PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      is_screen INTEGER NOT NULL DEFAULT 0,       -- 1 = current screen, replaced on every update
+      data TEXT NOT NULL
+    );
+    CREATE INDEX idx_session_text ON session_text(session_id, is_screen);
+    CREATE VIRTUAL TABLE events_fts USING fts5(
+      data, content='session_text', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+    );
+    CREATE TRIGGER session_text_ai AFTER INSERT ON session_text BEGIN
+      INSERT INTO events_fts(rowid, data) VALUES (new.id, new.data);
+    END;
+    CREATE TRIGGER session_text_ad AFTER DELETE ON session_text BEGIN
+      INSERT INTO events_fts(events_fts, rowid, data) VALUES ('delete', old.id, old.data);
+    END;
+    """
+
+    private func currentVersion() throws -> Int {
+        let hasMeta = try !query("SELECT 1 FROM sqlite_master WHERE name='meta'", [], { _ in }).isEmpty
+        return hasMeta ? Int(try metaValue("schema_version") ?? "") ?? 0 : 0
+    }
+
+    private func migrate() throws {
+        let version = try currentVersion()
+        if version > Self.schemaVersion { throw SessionStoreError.newerSchema(version) }
+        if version == Self.schemaVersion { return }
+        try transaction {
+            // Another process may have migrated while we waited for the lock.
+            guard try currentVersion() < Self.schemaVersion else { return }
+            try exec(Self.schema)
+            try exec(Self.schemaV2)
+            // Version 1 could leave events behind without their session.
+            try exec("DELETE FROM events WHERE session_id NOT IN (SELECT id FROM sessions)")
+            for id in try query("SELECT DISTINCT session_id FROM events", [], { $0.text(0) }) {
+                for (seq, raw) in try query("SELECT seq,data FROM events WHERE session_id=?", [.text(id)], { ($0.int(0), $0.blob(1)) }) {
+                    try run("UPDATE events SET data=? WHERE session_id=? AND seq=?", [.blob(try GzipCodec.compress(raw)), .text(id), .int(seq)])
+                }
+                try reindex(id)
+            }
+            try setMeta("schema_version", String(Self.schemaVersion))
+        }
+    }
+
+    public func metaValue(_ key: String) throws -> String? {
+        try query("SELECT value FROM meta WHERE key=?", [.text(key)]) { $0.text(0) }.first
+    }
+    public func setMeta(_ key: String, _ value: String) throws {
+        try run("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [.text(key), .text(value)])
+    }
+
+    // MARK: - Reading sessions
+
+    private static let columns = "id,started_at,ended_at,shell,cwd_initial,cwd_final,host,status,exit_code,pinned,title,bytes_in,bytes_out,lines,pid"
+
+    private func sessions(_ clause: String, _ values: [Value]) throws -> [Session] {
+        try query("SELECT \(Self.columns) FROM sessions \(clause)", values) { r in
+            Session(
+                id: r.text(0), startedAt: r.time(1), endedAt: r.isNull(2) ? nil : r.time(2),
+                shell: r.text(3), cwdInitial: r.text(4), cwdFinal: r.optionalText(5), host: r.text(6),
+                status: SessionStatus(rawValue: r.text(7)) ?? .exited,
+                exitCode: r.isNull(8) ? nil : Int32(truncatingIfNeeded: r.int(8)),
+                pinned: r.int(9) != 0, title: r.optionalText(10), bytesIn: r.int(11), bytesOut: r.int(12),
+                lines: r.int(13), pid: r.isNull(14) ? nil : Int32(truncatingIfNeeded: r.int(14)))
+        }
+    }
+
+    public func session(id: String) throws -> Session? { try sessions("WHERE id=?", [.text(id)]).first }
+
+    /// Finds a session by its full id or any unique part of its beginning or end.
+    /// Ids created close together start alike, so the end is the convenient part to type.
+    public func resolve(_ partial: String) throws -> Session {
+        let key = partial.uppercased()
+        if let exact = try session(id: partial) ?? session(id: key) { return exact }
+        guard !key.isEmpty, key.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { throw SessionStoreError.notFound(partial) }
+        let found = try sessions("WHERE id LIKE ? OR id LIKE ? LIMIT 2", [.text(key + "%"), .text("%" + key)])
+        if found.count > 1 { throw SessionStoreError.ambiguous(partial) }
+        guard let one = found.first else { throw SessionStoreError.notFound(partial) }
+        return one
+    }
+
+    public func recentSessions(limit: Int, pinnedOnly: Bool = false, from: UInt64 = 0, to: UInt64? = nil) throws -> [Session] {
+        try sessions("WHERE started_at >= ? AND started_at < ? AND pinned >= ? ORDER BY started_at DESC, id DESC LIMIT ?", [
+            .int(Int64(from)), .int(to.map { Int64($0) } ?? .max), .int(pinnedOnly ? 1 : 0), .int(Int64(max(0, limit))),
+        ])
     }
 
     public func events(sessionID: String) throws -> [Event] {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT seq,ts,direction,data FROM events WHERE session_id=? ORDER BY seq", -1, &stmt, nil) == SQLITE_OK else {
-            throw SessionStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+        try query("SELECT seq,ts,direction,data FROM events WHERE session_id=? ORDER BY seq", [.text(sessionID)]) { r in
+            let stored = r.blob(3)
+            return Event(seq: Int(r.int(0)), ts: r.time(1), direction: EventDirection(rawValue: r.text(2)) ?? .out,
+                         data: (try? GzipCodec.decompress(stored)) ?? stored)
         }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, sessionID, -1, SQLITE_TRANSIENT)
-        var out: [Event] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            let bytes = sqlite3_column_bytes(stmt, 3)
-            let buf = sqlite3_column_blob(stmt, 3)
-            let data = Data(bytes: buf!, count: Int(bytes))
-            out.append(Event(
-                seq: Int(sqlite3_column_int(stmt, 0)),
-                ts: UInt64(sqlite3_column_int64(stmt, 1)),
-                direction: EventDirection(rawValue: String(cString: sqlite3_column_text(stmt, 2))) ?? .out,
-                data: data
-            ))
-        }
-        return out
     }
 
-    public func recentSessions(limit: Int) throws -> [Session] {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT * FROM sessions ORDER BY started_at DESC LIMIT ?", -1, &stmt, nil) == SQLITE_OK else {
-            throw SessionStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
-        }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int(stmt, 1, Int32(limit))
-        var out: [Session] = []
-        while sqlite3_step(stmt) == SQLITE_ROW { out.append(sessionFromRow(stmt!)) }
-        return out
+    // MARK: - Writing sessions
+
+    public func insertSession(_ s: Session) throws {
+        let updates = Self.columns.split(separator: ",").dropFirst().filter { $0 != "pinned" }.map { "\($0)=excluded.\($0)" }
+        try run("""
+        INSERT INTO sessions(\(Self.columns)) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET \(updates.joined(separator: ","))
+        """, [
+            .text(s.id), .int(Int64(s.startedAt)), .int(s.endedAt.map { Int64($0) }), .text(s.shell), .text(s.cwdInitial),
+            .text(s.cwdFinal), .text(s.host), .text(s.status.rawValue), .int(s.exitCode.map(Int64.init)), .int(s.pinned ? 1 : 0),
+            .text(s.title), .int(s.bytesIn), .int(s.bytesOut), .int(s.lines), .int(s.pid.map(Int64.init)),
+        ])
     }
 
-    public func markStaleActiveSessionsCrashed(olderThanHours h: Int) throws {
-        let cutoff = UInt64(Date().timeIntervalSince1970 * 1000) - UInt64(h * 3600 * 1000)
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "UPDATE sessions SET status='crashed', ended_at=? WHERE status='active' AND started_at<?", -1, &stmt, nil) == SQLITE_OK else {
-            throw SessionStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+    public func appendEvents(sessionID: String, events: [Event]) throws {
+        for e in events {
+            try run("INSERT OR IGNORE INTO events(session_id,seq,ts,direction,data) VALUES(?,?,?,?,?)", [
+                .text(sessionID), .int(Int64(e.seq)), .int(Int64(e.ts)), .text(e.direction.rawValue), .blob(try GzipCodec.compress(e.data)),
+            ])
         }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int64(stmt, 1, Int64(cutoff))
-        sqlite3_bind_int64(stmt, 2, Int64(cutoff))
-        _ = sqlite3_step(stmt)
+    }
+
+    /// Saves one batch from a live recording. All of it is stored, or none of it.
+    /// `screen` is the text that may still change; it replaces the previous one.
+    public func record(_ session: Session, events: [Event], finishedText: [String], screen: [String]?) throws {
+        try transaction {
+            try insertSession(session)
+            try appendEvents(sessionID: session.id, events: events)
+            try addText(session.id, finishedText, isScreen: false)
+            if let screen {
+                try run("DELETE FROM session_text WHERE session_id=? AND is_screen=1", [.text(session.id)])
+                try addText(session.id, screen, isScreen: true)
+            }
+        }
+    }
+
+    private func addText(_ id: String, _ lines: [String], isScreen: Bool) throws {
+        let text = lines.joined(separator: "\n")
+        guard text.contains(where: { !$0.isWhitespace }) else { return }
+        try run("INSERT INTO session_text(session_id,is_screen,data) VALUES(?,?,?)", [.text(id), .int(isScreen ? 1 : 0), .text(text)])
+    }
+
+    /// Adds a session that was saved outside the database, then rebuilds its search text.
+    public func importSession(_ session: Session, events: [Event]) throws {
+        try transaction {
+            try insertSession(session)
+            try appendEvents(sessionID: session.id, events: events)
+            try reindex(session.id)
+        }
+    }
+
+    public func rebuildSearchText(sessionID: String) throws { try transaction { try reindex(sessionID) } }
+
+    private func reindex(_ id: String) throws {
+        try run("DELETE FROM session_text WHERE session_id=?", [.text(id)])
+        let renderer = TerminalRenderer(includeFullScreenPrograms: true)
+        for e in try events(sessionID: id) {
+            renderer.feed(event: e)
+            try addText(id, renderer.takeCommitted(), isScreen: false)
+        }
+        try addText(id, renderer.screenText(), isScreen: true)
     }
 
     public func setPinned(_ id: String, pinned: Bool) throws {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "UPDATE sessions SET pinned=? WHERE id=?", -1, &stmt, nil) == SQLITE_OK else {
-            throw SessionStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
-        }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int(stmt, 1, pinned ? 1 : 0)
-        sqlite3_bind_text(stmt, 2, id, -1, SQLITE_TRANSIENT)
-        _ = sqlite3_step(stmt)
+        try run("UPDATE sessions SET pinned=? WHERE id=?", [.int(pinned ? 1 : 0), .text(id)])
     }
 
-    public func updateFinalCwd(_ id: String, cwd: String) throws {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "UPDATE sessions SET cwd_final=? WHERE id=?", -1, &stmt, nil) == SQLITE_OK else {
-            throw SessionStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+    /// Closes sessions whose recorder is gone (terminal killed, power lost). Sessions
+    /// that are simply long-running are left alone. Returns how many were closed.
+    @discardableResult
+    public func markDeadSessionsCrashed(isAlive: (Session) -> Bool = SessionStore.recorderIsAlive) throws -> Int {
+        let dead = try sessions("WHERE status='active'", []).filter { !isAlive($0) }
+        for s in dead {
+            try run("""
+            UPDATE sessions SET status='crashed',
+              ended_at=COALESCE((SELECT MAX(ts) FROM events WHERE session_id=sessions.id), started_at)
+            WHERE id=? AND status='active'
+            """, [.text(s.id)])
         }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, cwd, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 2, id, -1, SQLITE_TRANSIENT)
-        _ = sqlite3_step(stmt)
+        return dead.count
     }
 
-    public func finalizeSession(_ id: String, status: SessionStatus, exitCode: Int32?) throws {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "UPDATE sessions SET status=?, ended_at=?, exit_code=? WHERE id=?", -1, &stmt, nil) == SQLITE_OK else {
-            throw SessionStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+    public static func recorderIsAlive(_ s: Session) -> Bool {
+        guard let pid = s.pid else {
+            // Recorded by version 1, which did not store a pid.
+            return UInt64(Date().timeIntervalSince1970 * 1000) < s.startedAt + 24 * 3600 * 1000
         }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, status.rawValue, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_int64(stmt, 2, Int64(Date().timeIntervalSince1970 * 1000))
-        if let c = exitCode { sqlite3_bind_int(stmt, 3, c) } else { sqlite3_bind_null(stmt, 3) }
-        sqlite3_bind_text(stmt, 4, id, -1, SQLITE_TRANSIENT)
-        _ = sqlite3_step(stmt)
+        // A process started after the session did is an unrelated one reusing the pid.
+        guard let started = ProcessInspector.startTime(of: pid) else { return false }
+        return started <= s.startedAt / 1000 + 2
     }
 
-    public func incrementByteCounters(sessionID: String, inBytes: Int64, outBytes: Int64) throws {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "UPDATE sessions SET bytes_in=bytes_in+?, bytes_out=bytes_out+? WHERE id=?", -1, &stmt, nil) == SQLITE_OK else {
-            throw SessionStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
-        }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int64(stmt, 1, inBytes)
-        sqlite3_bind_int64(stmt, 2, outBytes)
-        sqlite3_bind_text(stmt, 3, sessionID, -1, SQLITE_TRANSIENT)
-        _ = sqlite3_step(stmt)
+    // MARK: - Retention
+
+    /// Bytes in use. Pages freed by deletions do not count, though the file keeps them until `compact`.
+    public func usedBytes() throws -> Int64 {
+        try query("SELECT (page_count - freelist_count) * page_size FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size()") { $0.int(0) }.first ?? 0
     }
 
-    public func setTitle(_ id: String, title: String) throws {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "UPDATE sessions SET title=? WHERE id=?", -1, &stmt, nil) == SQLITE_OK else {
-            throw SessionStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
-        }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, title, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 2, id, -1, SQLITE_TRANSIENT)
-        _ = sqlite3_step(stmt)
-    }
-
-    public func totalSizeBytes() throws -> Int64 {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT page_count*page_size FROM pragma_page_count(), pragma_page_size()", -1, &stmt, nil) == SQLITE_OK else { return 0 }
-        defer { sqlite3_finalize(stmt) }
-        guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
-        return sqlite3_column_int64(stmt, 0)
-    }
-
-    public func sessionIds(olderThan ms: UInt64, pinned: Bool) throws -> [String] {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT id FROM sessions WHERE started_at < ? AND pinned = ?", -1, &stmt, nil) == SQLITE_OK else {
-            throw SessionStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
-        }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int64(stmt, 1, Int64(ms))
-        sqlite3_bind_int(stmt, 2, pinned ? 1 : 0)
-        var out: [String] = []
-        while sqlite3_step(stmt) == SQLITE_ROW { out.append(String(cString: sqlite3_column_text(stmt, 0))) }
-        return out
-    }
-
-    public func oldestUnpinnedSessions(excluding: Set<String>, limit: Int) throws -> [String] {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT id FROM sessions WHERE pinned = 0 ORDER BY started_at ASC LIMIT ?", -1, &stmt, nil) == SQLITE_OK else {
-            throw SessionStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
-        }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int(stmt, 1, Int32(limit))
-        var out: [String] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            let id = String(cString: sqlite3_column_text(stmt, 0))
-            if !excluding.contains(id) { out.append(id) }
-        }
-        return out
+    /// Sessions that retention may delete, oldest first: never pinned or still running ones.
+    public func prunableSessionIDs(olderThan ms: UInt64? = nil, limit: Int = .max) throws -> [String] {
+        try query("SELECT id FROM sessions WHERE pinned=0 AND status!='active' AND started_at < ? ORDER BY started_at LIMIT ?",
+                  [.int(ms.map { Int64($0) } ?? .max), .int(Int64(limit))]) { $0.text(0) }
     }
 
     public func deleteSessions(ids: [String]) throws {
         guard !ids.isEmpty else { return }
-        sqlite3_exec(db, "BEGIN", nil, nil, nil)
-        defer { sqlite3_exec(db, "COMMIT", nil, nil, nil) }
-        for id in ids {
-            var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, "DELETE FROM sessions WHERE id=?", -1, &stmt, nil) == SQLITE_OK else { continue }
-            defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_text(stmt, 1, id, -1, SQLITE_TRANSIENT)
-            _ = sqlite3_step(stmt)
-        }
+        try transaction { for id in ids { try run("DELETE FROM sessions WHERE id=?", [.text(id)]) } }
     }
 
-    public func searchRaw(ftsSQL: String, params: [String]) throws -> [SearchResult] {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, ftsSQL, -1, &stmt, nil) == SQLITE_OK else {
-            throw SessionStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
-        }
-        defer { sqlite3_finalize(stmt) }
-        for (i, p) in params.enumerated() {
-            sqlite3_bind_text(stmt, Int32(i + 1), p, -1, SQLITE_TRANSIENT)
-        }
-        var out: [SearchResult] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            let snippetPtr = sqlite3_column_text(stmt, 1)
-            let snippet = snippetPtr != nil ? String(cString: snippetPtr!) : ""
-            let titlePtr = sqlite3_column_text(stmt, 3)
-            let title: String? = sqlite3_column_type(stmt, 3) == SQLITE_NULL ? nil : (titlePtr != nil ? String(cString: titlePtr!) : nil)
-            out.append(SearchResult(
-                sessionID: String(cString: sqlite3_column_text(stmt, 0)),
-                snippet: snippet,
-                startedAt: UInt64(sqlite3_column_int64(stmt, 2)),
-                title: title
-            ))
+    /// Returns freed space to the disk.
+    public func compact() throws {
+        try exec("INSERT INTO events_fts(events_fts) VALUES('optimize')")
+        try exec("VACUUM")
+        try exec("PRAGMA wal_checkpoint(TRUNCATE)")
+    }
+
+    // MARK: - Search
+
+    /// Best matching passage per session, newest session first.
+    func search(match: String, limit: Int) throws -> [SearchResult] {
+        // snippet() cannot be combined with GROUP BY, so passages are de-duplicated here.
+        var seen = Set<String>(), out: [SearchResult] = []
+        var offset: Int64 = 0
+        let page = 200
+        while out.count < limit {
+            let rows = try query("""
+            SELECT s.id, snippet(events_fts, 0, '«', '»', '…', 12), s.started_at, s.title
+            FROM events_fts JOIN session_text t ON t.id = events_fts.rowid JOIN sessions s ON s.id = t.session_id
+            WHERE events_fts MATCH ? ORDER BY s.started_at DESC, s.id, t.id LIMIT \(page) OFFSET ?
+            """, [.text(match), .int(offset)]) {
+                SearchResult(sessionID: $0.text(0), snippet: $0.text(1), startedAt: $0.time(2), title: $0.optionalText(3))
+            }
+            for r in rows where out.count < limit && seen.insert(r.sessionID).inserted { out.append(r) }
+            if rows.count < page { break }
+            offset += Int64(page)
         }
         return out
+    }
+}
+
+extension TerminalRenderer {
+    func feed(event e: Event) {
+        switch e.direction {
+        case .out: feed(e.data)
+        case .meta:
+            if let m = try? JSONDecoder().decode(SessionMeta.self, from: e.data), let c = m.cols, let r = m.rows { resize(cols: c, rows: r) }
+        case .in: break
+        }
     }
 }

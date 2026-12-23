@@ -1,22 +1,23 @@
-import Testing
 import Foundation
+import Testing
 @testable import THCore
 
 @Suite struct SearchTests {
-    @Test func testSearchFindsTermInOutput() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("th-\(UUID().uuidString).sqlite")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let store = try SessionStore(url: url)
-        let now: UInt64 = 1_700_000_000_000
-        try store.insertSession(Session(id: "S1", startedAt: now, shell: "/bin/zsh",
-                                        cwdInitial: "/", host: "h", status: .exited,
-                                        exitCode: 0, pinned: false, title: nil, bytesIn: 0, bytesOut: 0))
-        try store.appendEvents(sessionID: "S1", events: [
-            Event(seq: 0, ts: now, direction: .out, data: Data("hello world".utf8)),
-        ])
-        let results = try Search(store: store).query("hello", limit: 10)
-        #expect(results.count == 1)
-        #expect(results.first?.sessionID == "S1")
-        #expect(results.first?.snippet.contains("hello") ?? false)
+    @Test func findsRenderedTextOncePerSession() throws {
+        let dir = TempDir(), store = try dir.store()
+        try store.add(makeSession("S1"), output: "\u{1B}[32mhel", "lo\u{1B}[0m world\r\nhello again\r\n")
+        try store.add(makeSession("S2", startedAt: 1_700_000_100_000), output: "hello from two")
+        let r = try Search(store: store).query("hello", limit: 10)
+        #expect(r.map(\.sessionID) == ["S2", "S1"])
+        #expect(r[1].snippet.contains("«hello» world"))
+        #expect(try Search(store: store).query("hello", limit: 1).count == 1)
+        #expect(try Search(store: store).query("wor", limit: 10).count == 1)
+    }
+    @Test(arguments: ["foo-bar", "\"quoted", "a:b", "(x", "NOT", "*", "--", "", "col : \" OR", "'"])
+    func punctuationIsNotSyntax(_ q: String) throws {
+        let dir = TempDir(), store = try dir.store()
+        try store.add(makeSession("S"), output: "run foo-bar now")
+        let r = try Search(store: store).query(q, limit: 5)
+        #expect(r.count == (q == "foo-bar" ? 1 : 0))
     }
 }

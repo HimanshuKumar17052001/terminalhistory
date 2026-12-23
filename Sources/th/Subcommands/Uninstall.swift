@@ -1,54 +1,70 @@
+import Darwin
 import Foundation
 import THCore
 
-extension Subcommands {
-    public enum Uninstall {
-        public static func run(_ p: ArgumentParser) -> Int32 {
-            let cfg = Config(directory: AppSupport.configDirectory())
-            let previous = cfg.previousShell ?? "/bin/zsh"
-            let yes = p.flags["yes"] == "true" || p.flags["y"] == "true"
-            if !yes {
-                print("This will restore your previous login shell (\(previous)) and remove the menu bar app. Pass --yes to confirm.")
+enum Uninstall {
+    static func run(_ p: ArgumentParser) -> Int32 {
+        let config = Config(), fm = FileManager.default
+        let binary = AppSupport.installedBinary, app = "/Applications/TerminalHistory.app"
+        let shell = ShellResolver.resolve([config.previousShell, config.userShell])
+        let yes = p.isSet("yes", "y")
+        func confirm(_ question: String) -> Bool {
+            print("\(question) [y/N] ", terminator: "")
+            fflush(stdout)
+            return ["y", "yes"].contains(readLine()?.lowercased() ?? "")
+        }
+        func report(_ ok: Bool, _ done: String, _ failed: String) { print(ok ? "✓ \(done)" : "! \(failed)") }
+
+        if !yes {
+            guard isatty(STDIN_FILENO) != 0 else { Subcommands.printError("pass --yes to uninstall without questions"); return 2 }
+            guard confirm("Make \(shell) your login shell again and remove TerminalHistory?") else { return 1 }
+        }
+
+        if System.loginShell().map(ShellResolver.isTH) ?? true {
+            print("Changing your login shell to \(shell) (needs your password)")
+            _ = System.run("/usr/bin/chsh", ["-s", shell])
+            // Removing the binary while it is still the login shell would lock the user out.
+            guard let now = System.loginShell(), !ShellResolver.isTH(now) else {
+                Subcommands.printError("your login shell is still th, so nothing was removed. Run: chsh -s \(shell)  and try again")
                 return 1
             }
-            print("Restoring login shell to \(previous) ...")
-            restoreShell(to: previous)
-            removeHook()
-            try? FileManager.default.removeItem(atPath: NSString(string: "~/.local/bin/th").expandingTildeInPath)
-            try? FileManager.default.removeItem(atPath: "/Applications/TerminalHistory.app")
-            if p.flags["purge"] == "true" {
-                try? FileManager.default.removeItem(at: AppSupport.url())
-                try? FileManager.default.removeItem(at: AppSupport.configDirectory())
-            }
-            print("Done."); return 0
         }
+        print("✓ Login shell is \(System.loginShell() ?? shell)")
 
-        private static func restoreShell(to path: String) {
-            let task = Process(); task.executableURL = URL(fileURLWithPath: "/usr/bin/chsh")
-            task.arguments = ["-s", path]
-            task.standardError = Pipe(); task.standardOutput = Pipe()
-            do { try task.run(); task.waitUntilExit() }
-            catch {
-                FileHandle.standardError.write(Data("chsh failed: \(error). Try: sudo chsh -s \(path) \(NSUserName())\n".utf8))
+        let home = fm.homeDirectoryForCurrentUser
+        var files = [".zshrc", ".bashrc", ".bash_profile", ".bash_login", ".profile", ".config/fish/config.fish"].map { home.appendingPathComponent($0) }
+        if let z = ProcessInfo.processInfo.environment["ZDOTDIR"], !z.isEmpty { files.append(URL(fileURLWithPath: z).appendingPathComponent(".zshrc")) }
+        for f in files {
+            do { if try ShellHook.uninstall(from: f) { print("✓ Removed the hook from \(f.path)") } } catch {
+                print("! Could not edit \(f.path): \(error.localizedDescription)")
             }
         }
 
-        private static func removeHook() {
-            let files = [
-                NSString(string: "~/.zshrc").expandingTildeInPath,
-                NSString(string: "~/.bashrc").expandingTildeInPath,
-                NSString(string: "~/.config/fish/config.fish").expandingTildeInPath,
-            ]
-            for f in files {
-                guard var text = try? String(contentsOfFile: f) else { continue }
-                while let r = text.range(of: "\n# terminalhistory: cwd sidecar[\\s\\S]*?esac\n", options: .regularExpression) {
-                    text.replaceSubrange(r, with: "\n")
-                }
-                while let r = text.range(of: "\n# terminalhistory: cwd sidecar[\\s\\S]*?end\n", options: .regularExpression) {
-                    text.replaceSubrange(r, with: "\n")
-                }
-                try? text.write(toFile: f, atomically: true, encoding: .utf8)
-            }
+        if fm.fileExists(atPath: app) {
+            // Only the app itself can remove its login item.
+            _ = System.run(app + "/Contents/MacOS/TerminalHistory", ["--unregister-login-item"])
+            _ = System.run("/usr/bin/pkill", ["-x", "TerminalHistory"])
+            try? fm.removeItem(atPath: app)
+            report(!fm.fileExists(atPath: app), "Removed \(app)", "Could not remove \(app)")
         }
+
+        let listed = ((try? String(contentsOfFile: "/etc/shells", encoding: .utf8)) ?? "").split(separator: "\n").contains(Substring(binary))
+        if listed && (yes || confirm("Remove th from /etc/shells? This needs your password.")) {
+            // The new list goes through a temporary file, and is written in place to keep owner and mode.
+            let script = "t=$(mktemp) && { grep -vxF -- \"$1\" /etc/shells > \"$t\"; [ -s \"$t\" ]; } && cat \"$t\" > /etc/shells; r=$?; rm -f \"$t\"; exit $r"
+            report(System.run("/usr/bin/sudo", ["/bin/sh", "-c", script, "sh", binary]), "Removed th from /etc/shells", "Could not edit /etc/shells")
+        }
+
+        if p.isSet("purge") || (!yes && confirm("Delete all recorded sessions and settings? This cannot be undone.")) {
+            for d in [AppSupport.url(), AppSupport.configDirectory(), home.appendingPathComponent("Library/Logs/TerminalHistory")] where fm.fileExists(atPath: d.path) {
+                try? fm.removeItem(at: d)
+                report(!fm.fileExists(atPath: d.path), "Deleted \(d.path)", "Could not delete \(d.path)")
+            }
+        } else {
+            print("  Your sessions are still in \(AppSupport.url().path)")
+        }
+        try? fm.removeItem(atPath: binary)
+        report(!fm.fileExists(atPath: binary), "Removed \(binary)", "Could not remove \(binary)")
+        return 0
     }
 }

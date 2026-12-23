@@ -44,6 +44,8 @@ public enum GzipCodec {
                 case COMPRESSION_STATUS_OK, COMPRESSION_STATUS_END:
                     let count = bufferSize - stream.dst_size
                     if count > 0 { output.append(buffer, count: count) }
+                    // Truncated input would otherwise report OK forever.
+                    if status == COMPRESSION_STATUS_OK && count == 0 && stream.src_size == 0 { throw GzipError.processFailed }
                     stream.dst_ptr = buffer
                     stream.dst_size = bufferSize
                 default:

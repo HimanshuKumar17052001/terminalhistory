@@ -296,7 +296,7 @@ public final class TerminalRenderer {
         return String(s[...end])
     }
 
-    private static func width(_ c: UInt32) -> Int {
+    static func width(_ c: UInt32) -> Int {
         if c < 0x300 { return 1 }
         switch c {
         case 0x300...0x36f, 0x200b...0x200f, 0x20d0...0x20ff, 0xfe00...0xfe0f, 0xfe20...0xfe2f, 0x1f3fb...0x1f3ff, 0xe0100...0xe01ef:

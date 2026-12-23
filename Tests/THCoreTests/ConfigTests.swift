@@ -9,6 +9,7 @@ import Testing
         cfg.userShell = "/bin/zsh"
         cfg.defaultTerminal = "iterm"
         cfg.captureEnabled = false
+        cfg.hideSecrets = false
         cfg.retention = RetentionPolicy(maxAgeDays: 30, maxBytes: 1024)
         cfg.theme = ThemeConfig(iconVariant: .dark, accentHex: "#ff00aa")
         try cfg.save()
@@ -16,7 +17,7 @@ import Testing
     }
     @Test func missingFileGivesDefaults() {
         let cfg = Config(directory: TempDir().url)
-        #expect(cfg.userShell == nil && cfg.captureEnabled && cfg.theme.iconVariant == .auto)
+        #expect(cfg.userShell == nil && cfg.captureEnabled && cfg.hideSecrets && cfg.theme.iconVariant == .auto)
     }
     /// The exact file version 0.1's install.sh wrote. It could not be read, so `th` started itself.
     @Test func readsFileWrittenByOldInstaller() throws {

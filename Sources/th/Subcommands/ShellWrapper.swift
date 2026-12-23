@@ -27,7 +27,7 @@ enum ShellWrapper {
             exec(shell, argv, setShell: loginName)
         }
 
-        let recorder = SessionRecorder(shell: shell) { try SessionStore(url: AppSupport.storeURL()) }
+        let recorder = SessionRecorder(shell: shell, hideSecrets: config.hideSecrets) { try SessionStore(url: AppSupport.storeURL()) }
         var callbacks = PTYCapturer.Callbacks()
         callbacks.onStart = { recorder.start(shellPID: $0) }
         callbacks.onOutput = { recorder.appendOutput($0) }

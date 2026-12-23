@@ -31,6 +31,7 @@ struct PreferencesView: View {
     private var general: some View {
         Form {
             Toggle("Record new terminal sessions", isOn: $model.config.captureEnabled)
+            Toggle("Hide passwords, keys and tokens", isOn: $model.config.hideSecrets)
             Toggle("Open TerminalHistory at login", isOn: Binding(get: { loginItem.enabled }, set: { loginItem.setEnabled($0) }))
             Picker("Replay sessions in", selection: $model.config.defaultTerminal) {
                 Text("Automatic").tag(String?.none)

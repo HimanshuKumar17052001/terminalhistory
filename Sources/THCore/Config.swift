@@ -18,6 +18,8 @@ public struct Config: Equatable {
     public var defaultTerminal: String?
     /// When off, `th` starts the shell directly and records nothing.
     public var captureEnabled = true
+    /// Masks passwords, keys and tokens before a session is saved.
+    public var hideSecrets = true
     public var retention = RetentionPolicy.default
     public var theme = ThemeConfig()
     public let directory: URL
@@ -29,12 +31,13 @@ public struct Config: Equatable {
         var previousShell: String?
         var defaultTerminal: String?
         var captureEnabled: Bool?
+        var hideSecrets: Bool?
         var retention: RetentionPolicy?
         var theme: ThemeConfig?
 
         init(_ c: Config) {
             userShell = c.userShell; previousShell = c.previousShell; defaultTerminal = c.defaultTerminal
-            captureEnabled = c.captureEnabled; retention = c.retention; theme = c.theme
+            captureEnabled = c.captureEnabled; hideSecrets = c.hideSecrets; retention = c.retention; theme = c.theme
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -42,6 +45,7 @@ public struct Config: Equatable {
             previousShell = try? c.decode(String.self, forKey: .previousShell)
             defaultTerminal = try? c.decode(String.self, forKey: .defaultTerminal)
             captureEnabled = try? c.decode(Bool.self, forKey: .captureEnabled)
+            hideSecrets = try? c.decode(Bool.self, forKey: .hideSecrets)
             retention = try? c.decode(RetentionPolicy.self, forKey: .retention)
             theme = try? c.decode(ThemeConfig.self, forKey: .theme)
         }
@@ -54,6 +58,7 @@ public struct Config: Equatable {
         previousShell = f.previousShell
         defaultTerminal = f.defaultTerminal
         captureEnabled = f.captureEnabled ?? true
+        hideSecrets = f.hideSecrets ?? true
         retention = f.retention ?? .default
         theme = f.theme ?? ThemeConfig()
     }

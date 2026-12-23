@@ -50,10 +50,10 @@ Two rules matter most, because `th` is people's login shell:
 **Good first issues**
 - Filter the list by folder, or show only failed sessions
 - Delete a single session from the menu, or with `th delete`
+- Recognise more kinds of secrets in `SecretScanner.swift`
 - Replay in Alacritty, kitty or WezTerm
 
 **Bigger**
-- Hide secrets such as API keys before they are saved
 - Leave out chosen folders or commands
 - Play a session back at its original speed
 - Search each command on its own, with its exit code and duration

@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/images/icon.png" width="128" alt=""></p>
+
 # TerminalHistory
 
 Never lose a terminal session again. TerminalHistory records every terminal window on your Mac, and lets you search and replay any of them.

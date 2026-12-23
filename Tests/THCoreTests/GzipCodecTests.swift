@@ -22,3 +22,10 @@ import Foundation
         #expect(throws: (any Error).self) { try GzipCodec.decompress(Data([0,1,2,3])) }
     }
 }
+
+extension GzipCodecTests {
+    @Test(.timeLimit(.minutes(1))) func truncatedInputThrowsInsteadOfHanging() throws {
+        let gz = try GzipCodec.compress(Data((0..<9000).map { UInt8(truncatingIfNeeded: $0 * 7) }))
+        #expect(throws: (any Error).self) { try GzipCodec.decompress(gz.prefix(gz.count / 2)) }
+    }
+}

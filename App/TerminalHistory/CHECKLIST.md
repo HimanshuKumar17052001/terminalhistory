@@ -5,14 +5,17 @@ Run before each release. ✓ = pass, ✗ = fail, blank = not tested.
 ## Fresh install
 - [ ] `git clone` runs cleanly
 - [ ] `xcode-select -p` succeeds
-- [ ] `./install.sh` builds th, builds .app, prompts for sudo once
+- [ ] `./install.sh` builds th and the app, then asks for your password for /etc/shells and chsh
 - [ ] After install, opening Terminal.app shows the new prompt (login shell is `~/.local/bin/th`)
 - [ ] TerminalHistory.app appears in the menu bar
 - [ ] System Settings → General → Login Items shows TerminalHistory
 
 ## Capture
 - [ ] Run `ls` in Terminal.app → session appears in menu bar within 5s
-- [ ] Run `cd /tmp; pwd` → replay shows the cd in the menu bar preview
+- [ ] Run `cd /tmp` → the row shows `/tmp`
+- [ ] vim, Ctrl-C, Ctrl-Z, resizing and pasting work as before
+- [ ] `ssh localhost echo ok` prints only `ok` (if Remote Login is on)
+- [ ] Close a window with the mouse → session is no longer "running"
 - [ ] Quit TerminalHistory.app, reopen → sessions still listed
 - [ ] Restart laptop, open Terminal.app → history intact
 

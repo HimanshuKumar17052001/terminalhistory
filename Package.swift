@@ -8,18 +8,12 @@ let package = Package(
         .library(name: "THCore", targets: ["THCore"]),
         .executable(name: "th", targets: ["th"]),
     ],
-    dependencies: [
-        .package(url: "https://github.com/apple/swift-testing.git", from: "0.10.0"),
-    ],
     targets: [
+        // fork/exec and signal handlers must be async-signal-safe, which Swift cannot promise.
+        .target(name: "CTHPty"),
+        .target(name: "THCore", dependencies: ["CTHPty"]),
         .executableTarget(name: "th", dependencies: ["THCore"]),
-        .target(name: "THCore", resources: [.process("Schema.sql")]),
-        .testTarget(
-            name: "THCoreTests",
-            dependencies: [
-                "THCore",
-                .product(name: "Testing", package: "swift-testing"),
-            ]
-        ),
-    ]
+        .testTarget(name: "THCoreTests", dependencies: ["THCore", "th"]),
+    ],
+    swiftLanguageModes: [.v5]
 )

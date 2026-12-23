@@ -1,8 +1,6 @@
-import Foundation
 public final class WarpLauncher: TerminalLauncher {
     public let name = "warp"
     public init() {}
-    public func arguments(for script: String, escape: (String) -> String) -> [String] {
-        return ["warp://run?command=\(escape(script))"]
-    }
+    // Warp has no URL that runs a command, but it registers as a handler for shell scripts.
+    public func commands(scriptPath: String) -> [LaunchCommand] { [open("Warp", scriptPath)] }
 }

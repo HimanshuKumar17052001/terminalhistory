@@ -1,103 +1,103 @@
-import Foundation
-import Combine
+import AppKit
 import THCore
 
 @MainActor
 final class AppModel: ObservableObject {
-    @Published var sessions: [Session] = []
-    @Published var pinned: [Session] = []
-    @Published var searchResults: [SearchResult] = []
-    @Published var searchQuery: String = ""
-    @Published var themeVariant: IconVariant = .auto
-    @Published var accentHex: String = "system"
-    private let storeURL: URL
+    static let shared = AppModel()
 
-    init() {
-        self.storeURL = AppSupport.url().appendingPathComponent("store.sqlite")
+    @Published private(set) var days: [(name: String, sessions: [Session])] = []
+    @Published private(set) var pinned: [Session] = []
+    @Published private(set) var pendingCount = 0
+    @Published var problem: String?
+    @Published var config = Config() {
+        didSet {
+            guard config != oldValue else { return }
+            do { try config.save() } catch { problem = "Settings were not saved: \(error.localizedDescription)" }
+        }
+    }
+
+    /// All database work happens here, one task at a time, away from the interface.
+    private nonisolated static let work = DispatchQueue(label: "app.store", qos: .userInitiated)
+    private var timer: Timer?
+
+    private init() {
         refresh()
-        refreshTheme()
+        prune()
+        // The timer checks hourly because a sleeping Mac would stretch a 24-hour one.
+        timer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in
+            Task { @MainActor in AppModel.shared.prune() }
+        }
+    }
+
+    /// Runs `body` with the database and delivers its result, or shows the error.
+    private func withStore<T>(_ body: @escaping (SessionStore) throws -> T, then: @escaping @MainActor (T) -> Void) {
+        Self.work.async {
+            let result = Result { () throws -> T in
+                let store = try SessionStore(url: AppSupport.storeURL())
+                defer { store.close() }
+                return try body(store)
+            }
+            Task { @MainActor in
+                switch result {
+                case .success(let value): then(value)
+                case .failure(let error):
+                    self.problem = "\(error)"
+                    Log.error("app: \(error)")
+                }
+            }
+        }
+    }
+
+    func reloadConfig() {
+        // The `th config` command may have changed it.
+        let onDisk = Config()
+        if onDisk != config { config = onDisk }
     }
 
     func refresh() {
-        do {
-            let store = try SessionStore(url: storeURL)
-            let recent = try store.recentSessions(limit: 50)
-            sessions = recent
-            pinned = recent.filter { $0.pinned }
-            try store.close()
-        } catch {
-            sessions = []
-            pinned = []
-        }
+        withStore({ store in
+            let waiting = Maintenance.recover(store)
+            return (try store.recentSessions(limit: 200), try store.recentSessions(limit: 200, pinnedOnly: true), waiting)
+        }, then: { recent, pinned, waiting in
+            var days: [(name: String, sessions: [Session])] = []
+            for s in recent {
+                let day = SessionFormat.day(s)
+                if days.last?.name == day { days[days.count - 1].sessions.append(s) } else { days.append((day, [s])) }
+            }
+            self.days = days
+            self.pinned = pinned
+            self.pendingCount = waiting
+        })
     }
 
-    func refreshTheme() {
-        let cfg = Config(directory: AppSupport.configDirectory())
-        themeVariant = cfg.theme.iconVariant
-        accentHex = cfg.theme.accentHex
+    func togglePin(_ s: Session) {
+        withStore({ try $0.setPinned(s.id, pinned: !s.pinned) }, then: { self.refresh() })
     }
 
-    func togglePin(_ id: String) {
-        do {
-            let store = try SessionStore(url: storeURL)
-            let s = try store.session(id: id)
-            try store.setPinned(id, pinned: !(s?.pinned ?? false))
-            try store.close()
-            refresh()
-        } catch {}
+    func replay(id: String) {
+        problem = nil
+        let config = Config()
+        withStore({ store in
+            try ReplayScript.launch(session: try store.resolve(id), store: store, config: config)
+        }, then: {})
     }
 
-    func groupedByDay() -> [(String, [Session])] {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd"
-        let groups = Dictionary(grouping: sessions) {
-            fmt.string(from: Date(timeIntervalSince1970: TimeInterval($0.startedAt) / 1000))
-        }
-        return groups.sorted { $0.key > $1.key }
+    func search(_ query: String, then: @escaping @MainActor ([SearchResult]) -> Void) {
+        withStore({ try Search(store: $0).query(query, limit: 50) }, then: then)
     }
 
-    func replay(_ session: Session) {
-        do {
-            let store = try SessionStore(url: storeURL)
-            let cfg = Config(directory: AppSupport.configDirectory())
-            let name = cfg.defaultTerminal ?? TerminalLauncherRegistry().detectInstalled()
-            let script = try SessionReplayer(store: store).replayScript(
-                for: session.id, shellPath: session.shell, cwdFinal: session.cwdFinal
-            )
-            let task = Process()
-            task.executableURL = URL(fileURLWithPath: "/bin/sh")
-            task.arguments = ["-c", terminalInvocation(name: name, script: script)]
-            try task.run()
-            try store.close()
-        } catch {
-            FileHandle.standardError.write(Data("\(error)\n".utf8))
-        }
-    }
-
-    private func terminalInvocation(name: String, script: String) -> String {
-        switch name {
-        case "warp":
-            let e = script.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? script
-            return "/usr/bin/open 'warp://run?command=\(e)'"
-        case "terminal":
-            let e = script.replacingOccurrences(of: "\"", with: "\\\"")
-            return "/usr/bin/osascript -e 'tell application \"Terminal\" to do script \"\(e)\"'"
-        case "iterm":
-            let e = script.replacingOccurrences(of: "\"", with: "\\\"")
-            return "/usr/bin/osascript -e 'tell application \"iTerm\" to create window with default profile command \"\(e)\"'"
-        default:
-            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("th-\(UUID().uuidString).sh")
-            try? script.write(to: tmp, atomically: true, encoding: .utf8)
-            return "\(name) <\(tmp.path)"
-        }
-    }
-
-    func runSearch() {
-        guard !searchQuery.isEmpty else { searchResults = []; return }
-        do {
-            let store = try SessionStore(url: storeURL)
-            searchResults = try Search(store: store).query(searchQuery, limit: 50)
-            try store.close()
-        } catch { searchResults = [] }
+    /// Applies retention. Without `report` it does so at most once a day.
+    func prune(report: (@MainActor (String) -> Void)? = nil) {
+        let policy = Config().retention, always = report != nil
+        withStore({ store -> RetentionResult? in
+            let last = Double(try store.metaValue("last_retention_run") ?? "") ?? 0
+            guard always || Date().timeIntervalSince1970 - last >= 86_400 else { return nil }
+            return try Retention(store: store, policy: policy).prune()
+        }, then: { result in
+            guard let result else { return }
+            let size = ByteCountFormatter.string(fromByteCount: result.remainingBytes, countStyle: .file)
+            report?("Deleted \(result.deleted.count) \(result.deleted.count == 1 ? "session" : "sessions"). \(size) in use.")
+            self.refresh()
+        })
     }
 }

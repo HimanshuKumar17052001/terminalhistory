@@ -1,92 +1,84 @@
 import SwiftUI
 import THCore
 
-struct PreferencesView: View {
-    @State private var cfg = Config(directory: AppSupport.configDirectory())
-    @State private var lastPrune: String = ""
-
-    var body: some View {
-        TabView {
-            Form {
-                Toggle("Launch TerminalHistory at login", isOn: Binding(
-                    get: { LoginItemController.shared.enabled },
-                    set: { LoginItemController.shared.setEnabled($0) }
-                ))
-                Picker("Default terminal", selection: $cfg.defaultTerminal) {
-                    Text("Auto").tag(String?.none)
-                    Text("Terminal.app").tag(String?.some("terminal"))
-                    Text("iTerm2").tag(String?.some("iterm"))
-                    Text("Warp").tag(String?.some("warp"))
-                }
-                Stepper("Max age: \(cfg.retention.maxAgeDays) days",
-                        value: $cfg.retention.maxAgeDays, in: 1...3650)
-                HStack {
-                    Text("Max bytes")
-                    TextField("", value: $cfg.retention.maxBytes, format: .number)
-                        .frame(maxWidth: 200)
-                }
-                Button("Save") { try? cfg.save() }
-            }
-            .tabItem { Label("General", systemImage: "gear") }
-
-            Form {
-                Picker("Icon", selection: $cfg.theme.iconVariant) {
-                    Text("Auto").tag(IconVariant.auto)
-                    Text("Light").tag(IconVariant.light)
-                    Text("Dark").tag(IconVariant.dark)
-                    Text("Monochrome").tag(IconVariant.monochrome)
-                }
-                Picker("Accent", selection: $cfg.theme.accentHex) {
-                    Text("System").tag("system")
-                    Text("Blue").tag("#0a84ff")
-                    Text("Purple").tag("#af52de")
-                    Text("Pink").tag("#ff2d92")
-                    Text("Orange").tag("#ff9f0a")
-                    Text("Green").tag("#34c759")
-                }
-                Button("Save") { try? cfg.save() }
-            }
-            .tabItem { Label("Theme", systemImage: "paintbrush") }
-
-            Form {
-                Button("Open data folder") {
-                    NSWorkspace.shared.open(AppSupport.url())
-                }
-                Button("Run retention now") {
-                    do {
-                        let store = try SessionStore(url: AppSupport.url().appendingPathComponent("store.sqlite"))
-                        let r = try Retention(store: store, policy: cfg.retention).prune()
-                        try store.close()
-                        lastPrune = "Deleted \(r.deleted.count) sessions, \(r.remainingBytes) bytes remain"
-                    } catch {
-                        lastPrune = "Error: \(error)"
-                    }
-                }
-                Text(lastPrune).font(.caption)
-            }
-            .tabItem { Label("Storage", systemImage: "internaldrive") }
-        }
-        .padding(16)
-        .frame(width: 460, height: 340)
+@MainActor
+enum PreferencesWindow {
+    static let shared = UtilityWindow(title: "TerminalHistory Preferences", size: NSSize(width: 480, height: 330), resizable: false) {
+        AnyView(PreferencesView(model: .shared))
     }
 }
 
-@MainActor
-final class PreferencesOpener: NSObject {
-    static let shared = PreferencesOpener()
-    private var window: NSWindow?
+/// Changes apply at once; there is nothing to save.
+struct PreferencesView: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject private var loginItem = LoginItemController.shared
+    @State private var pruneResult = ""
 
-    func show() {
-        if let w = window, w.isVisible {
-            w.makeKeyAndOrderFront(nil)
-            return
+    private static let accents = [("System", "system"), ("Blue", "#0a84ff"), ("Purple", "#af52de"), ("Pink", "#ff2d92"), ("Orange", "#ff9f0a"), ("Green", "#34c759")]
+    private static let sizes: [Int64] = [1, 2, 5, 10, 20, 50].map { $0 << 30 }
+
+    var body: some View {
+        TabView {
+            general.tabItem { Label("General", systemImage: "gear") }
+            theme.tabItem { Label("Theme", systemImage: "paintbrush") }
+            storage.tabItem { Label("Storage", systemImage: "internaldrive") }
         }
-        let host = NSHostingController(rootView: PreferencesView())
-        let w = NSWindow(contentViewController: host)
-        w.title = "TerminalHistory Preferences"
-        w.setContentSize(NSSize(width: 460, height: 340))
-        w.styleMask = [.titled, .closable]
-        w.makeKeyAndOrderFront(nil)
-        window = w
+        .padding(16)
+        .frame(width: 480, height: 330)
+        .onAppear { model.reloadConfig(); loginItem.refresh() }
+    }
+
+    private var general: some View {
+        Form {
+            Toggle("Record new terminal sessions", isOn: $model.config.captureEnabled)
+            Toggle("Open TerminalHistory at login", isOn: Binding(get: { loginItem.enabled }, set: { loginItem.setEnabled($0) }))
+            Picker("Replay sessions in", selection: $model.config.defaultTerminal) {
+                Text("Automatic").tag(String?.none)
+                ForEach(TerminalLauncherRegistry.builtIn, id: \.name) { t in
+                    if TerminalLauncherRegistry().isInstalled(t.name) || model.config.defaultTerminal == t.name { Text(t.title).tag(String?.some(t.name)) }
+                }
+                if let c = model.config.defaultTerminal, !TerminalLauncherRegistry.builtIn.contains(where: { $0.name == c }) {
+                    Text(c).tag(String?.some(c))
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var theme: some View {
+        Form {
+            Picker("Menu bar icon", selection: $model.config.theme.iconVariant) {
+                Text("Automatic").tag(IconVariant.auto)
+                Text("Light").tag(IconVariant.light)
+                Text("Dark").tag(IconVariant.dark)
+                Text("Monochrome").tag(IconVariant.monochrome)
+            }
+            Picker("Accent colour", selection: $model.config.theme.accentHex) {
+                ForEach(Self.accents, id: \.1) { Text($0.0).tag($0.1) }
+                if !Self.accents.contains(where: { $0.1 == model.config.theme.accentHex }) {
+                    Text(model.config.theme.accentHex).tag(model.config.theme.accentHex)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var storage: some View {
+        Form {
+            Stepper("Delete sessions after \(model.config.retention.maxAgeDays) days", value: $model.config.retention.maxAgeDays, in: 1...3650)
+            Picker("Use at most", selection: $model.config.retention.maxBytes) {
+                ForEach(Self.sizes, id: \.self) { Text("\($0 >> 30) GB").tag($0) }
+                if !Self.sizes.contains(model.config.retention.maxBytes) {
+                    Text(ByteCountFormatter.string(fromByteCount: model.config.retention.maxBytes, countStyle: .file)).tag(model.config.retention.maxBytes)
+                }
+            }
+            Text("Pinned sessions are never deleted.").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Clean up now") { model.prune { pruneResult = $0 } }
+                Button("Open data folder") { NSWorkspace.shared.open(AppSupport.url()) }
+            }
+            if !pruneResult.isEmpty { Text(pruneResult).font(.caption) }
+        }
+        .formStyle(.grouped)
     }
 }

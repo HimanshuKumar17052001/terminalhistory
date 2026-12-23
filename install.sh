@@ -1,36 +1,43 @@
 #!/usr/bin/env bash
+# Builds and installs th and TerminalHistory.app. Safe to run again to update.
+#   ./install.sh             everything, including making th your login shell
+#   ./install.sh --no-chsh   install, but leave the login shell alone
 set -euo pipefail
 cd "$(dirname "$0")"
-echo "Verifying Xcode Command Line Tools..."
-xcode-select -p >/dev/null || { echo "Run: xcode-select --install"; exit 1; }
+xcode-select -p >/dev/null 2>&1 || { echo "Run: xcode-select --install"; exit 1; }
+
+have_xcode=false
+if xcodebuild -version >/dev/null 2>&1; then have_xcode=true; fi
+
 echo "Building th..."
 swift build -c release --product th
-mkdir -p "$HOME/.local/bin"
-install -m 0755 .build/release/th "$HOME/.local/bin/th"
-if [ -d "App/TerminalHistory.xcodeproj" ]; then
-  if xcodebuild -version >/dev/null 2>&1 && [ "$(/usr/bin/xcode-select -p)" != "/Library/Developer/CommandLineTools" ]; then
-    echo "Building TerminalHistory.app..."
-    xcodebuild -project App/TerminalHistory.xcodeproj \
-               -scheme TerminalHistory \
-               -configuration Release \
-               -derivedDataPath App/build
-    cp -R App/build/Build/Products/Release/TerminalHistory.app /Applications/
-    echo "✓ App copied to /Applications"
-  else
-    printf '\033[33mSkipping TerminalHistory.app build: full Xcode not installed (only Command Line Tools detected).\n\033[0m'
-    printf '\033[33mThe CLI (`th`) is fully functional. To get the menu bar app, install full Xcode from the App Store and re-run install.sh.\n\033[0m'
+if $have_xcode; then
+  echo "Building TerminalHistory.app..."
+  mkdir -p App/build
+  if ! xcodebuild -project App/TerminalHistory.xcodeproj -scheme TerminalHistory \
+       -configuration Release -derivedDataPath App/build build >App/build/build.log 2>&1; then
+    grep -E "error:" App/build/build.log || tail -20 App/build/build.log
+    echo "The app did not build. Full log: App/build/build.log"
+    exit 1
   fi
 fi
-SHELL_PATH="$HOME/.local/bin/th"
-if ! grep -qxF "$SHELL_PATH" /etc/shells; then
-  echo "Adding $SHELL_PATH to /etc/shells (sudo required)..."
-  echo "$SHELL_PATH" | sudo tee -a /etc/shells >/dev/null
+
+# Everything is built. Replace files by renaming, so that shells that are running keep the old one.
+bin="$HOME/.local/bin"
+mkdir -p "$bin"
+install -m 0755 "$(swift build -c release --show-bin-path)/th" "$bin/.th.new"
+mv -f "$bin/.th.new" "$bin/th"
+echo "✓ Installed $bin/th"
+
+app=/Applications/TerminalHistory.app
+if $have_xcode; then
+  pkill -x TerminalHistory 2>/dev/null || true
+  rm -rf "$app"
+  ditto App/build/Build/Products/Release/TerminalHistory.app "$app"
+  echo "✓ Installed $app"
+else
+  echo "! Skipped the menu bar app: it needs the full Xcode from the App Store. The th command does not."
 fi
-PREV_SHELL=$(dscl . -read "/Users/$USER" UserShell | awk '{print $2}')
-mkdir -p "$HOME/.config/terminalhistory"
-cat > "$HOME/.config/terminalhistory/config.json" <<EOF
-{ "userShell": "$PREV_SHELL", "previousShell": "$PREV_SHELL", "defaultTerminal": null, "retention": { "maxAgeDays": 90, "maxBytes": 5368709120 }, "theme": { "iconVariant": "auto", "accentHex": "system" } }
-EOF
-chsh -s "$SHELL_PATH"
-if [ -d "/Applications/TerminalHistory.app" ]; then open /Applications/TerminalHistory.app; fi
-echo "Done. Open a new terminal window to test."
+
+"$bin/th" setup "$@"
+if [ -d "$app" ]; then open "$app"; fi

@@ -4,17 +4,16 @@ public final class Search {
     private let store: SessionStore
     public init(store: SessionStore) { self.store = store }
 
+    /// Finds sessions containing every word of `q`; the last word may be incomplete.
     public func query(_ q: String, limit: Int) throws -> [SearchResult] {
-        let escaped = q.replacingOccurrences(of: "\"", with: "\"\"")
-        let ftsSQL = """
-        SELECT s.id, snippet(events_fts, 0, '«', '»', '…', 12), s.started_at, s.title
-        FROM events_fts
-        JOIN events e ON e.rowid = events_fts.rowid
-        JOIN sessions s ON s.id = e.session_id
-        WHERE events_fts MATCH ?
-        ORDER BY s.started_at DESC
-        LIMIT ?
-        """
-        return try store.searchRaw(ftsSQL: ftsSQL, params: [escaped, String(limit)])
+        guard let match = Self.matchExpression(q) else { return [] }
+        return try store.search(match: match, limit: limit)
+    }
+
+    /// Quotes each word, so characters like `-`, `:` or `"` are text and not FTS5 syntax.
+    static func matchExpression(_ q: String) -> String? {
+        let words = q.split(whereSeparator: \.isWhitespace).filter { $0.contains { $0.isLetter || $0.isNumber } }
+        guard !words.isEmpty else { return nil }
+        return words.map { "\"" + $0.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }.joined(separator: " ") + "*"
     }
 }

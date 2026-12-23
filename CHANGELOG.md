@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- An app icon, and a menu bar icon to match.
 - Contribution guide, and screenshots in the README.
 
 ### Fixed

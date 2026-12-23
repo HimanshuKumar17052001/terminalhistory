@@ -33,6 +33,14 @@ enum SearchWindow {
     }
 }
 
+/// The contents of the menu, for when its icon cannot be seen.
+@MainActor
+enum SessionsWindow {
+    static let shared = UtilityWindow(title: "TerminalHistory", size: NSSize(width: 380, height: 570), resizable: false) {
+        AnyView(MenuContentView(model: .shared))
+    }
+}
+
 struct SearchView: View {
     @ObservedObject var model: AppModel
     @State private var query = ""

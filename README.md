@@ -51,6 +51,7 @@ To pause recording: `th config set capture off`. For one shell: `TH_DISABLE=1 th
 ## Troubleshooting
 
 - **A terminal does not open.** Set your shell back from any other terminal, or with Terminal → Shell → New Command → `/bin/zsh`: `chsh -s /bin/zsh`.
+- **The menu bar icon is missing.** The menu bar is probably full, and macOS hides what does not fit, often behind the notch. Open TerminalHistory from Spotlight or Applications to get the same list in a window. Quitting another menu bar app makes room; hold ⌘ and drag icons to choose which stay visible.
 - **VS Code opened with `code .` is not recorded.** It inherits `SHELL=/bin/zsh` from the recorded shell. Open it from the Dock, or set `terminal.integrated.profiles.osx` to use `~/.local/bin/th`.
 - **Full-screen programs** (vim, k9s, tmux) are left out of replays, and only their last screen can be searched. To record each tmux pane as its own session, add `set -g default-shell ~/.local/bin/th` to `~/.tmux.conf`.
 - **Replay asks to control iTerm or Terminal.** Allow it, or change it later in System Settings → Privacy & Security → Automation.

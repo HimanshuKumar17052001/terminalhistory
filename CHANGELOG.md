@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With a full menu bar macOS hides the icon and the app could not be reached. Opening the app again now shows the sessions in a window.
 - Large output slowed the terminal down; recording is now faster and short bursts no longer wait for it.
 - The last screen of tmux and similar programs could not be searched.
 - "Open at login" stayed off after uninstalling and installing again.

@@ -4,7 +4,10 @@ import Foundation
 /// A directory that is removed when the test is done with it.
 final class TempDir {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("th-test-\(UUID().uuidString)", isDirectory: true)
-    init() { try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+    private static let quietLog: Void = {
+        Log.directory = FileManager.default.temporaryDirectory.appendingPathComponent("th-test-logs", isDirectory: true)
+    }()
+    init() { _ = Self.quietLog; try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
     deinit { try? FileManager.default.removeItem(at: url) }
     func file(_ name: String) -> URL { url.appendingPathComponent(name) }
     func store() throws -> SessionStore { try SessionStore(url: file("store.sqlite")) }

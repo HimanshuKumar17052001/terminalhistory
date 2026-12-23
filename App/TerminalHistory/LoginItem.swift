@@ -8,15 +8,23 @@ final class LoginItemController: ObservableObject {
     @Published private(set) var enabled = false
     private let service = SMAppService.mainApp
 
+    private static let registeredKey = "didRegisterLoginItem"
+
     private init() { refresh() }
+
+    /// For `th uninstall`. Also forgets the first launch, so that installing again starts afresh.
+    static func removeForUninstall() {
+        try? SMAppService.mainApp.unregister()
+        UserDefaults.standard.removeObject(forKey: registeredKey)
+        UserDefaults.standard.synchronize()
+    }
 
     func refresh() { enabled = service.status == .enabled }
 
     /// On by default, but only once, so that turning it off lasts.
     func registerOnFirstLaunch() {
-        let key = "didRegisterLoginItem"
-        guard !UserDefaults.standard.bool(forKey: key), Bundle.main.bundlePath.hasPrefix("/Applications/") else { return }
-        UserDefaults.standard.set(true, forKey: key)
+        guard !UserDefaults.standard.bool(forKey: Self.registeredKey), Bundle.main.bundlePath.hasPrefix("/Applications/") else { return }
+        UserDefaults.standard.set(true, forKey: Self.registeredKey)
         setEnabled(true)
     }
 

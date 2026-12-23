@@ -1,5 +1,4 @@
 import SwiftUI
-import ServiceManagement
 import THCore
 
 @main
@@ -9,7 +8,7 @@ struct TerminalHistoryApp: App {
     init() {
         // `th uninstall` calls this: only the app itself may remove its login item.
         if CommandLine.arguments.contains("--unregister-login-item") {
-            try? SMAppService.mainApp.unregister()
+            LoginItemController.removeForUninstall()
             exit(0)
         }
         LoginItemController.shared.registerOnFirstLaunch()

@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Contribution guide, and screenshots in the README.
+
 ### Fixed
 
+- A pinned session left an empty row under its day in the menu.
 - With a full menu bar macOS hides the icon and the app could not be reached. Opening the app again now shows the sessions in a window.
 - Large output slowed the terminal down; recording is now faster and short bursts no longer wait for it.
 - The last screen of tmux and similar programs could not be searched.

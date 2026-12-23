@@ -5,7 +5,7 @@
 **Target repo:** `github.com/HimanshuKumar17052001/terminalhistory` (new, public, MIT)
 **Target audience:** macOS 13+ (Ventura) and later
 
-**Updated 2026-12-23 (v0.2):** where this text and the code differ, `CHANGELOG.md` explains why. Main differences: replay does not print `.in` events (§6.4); search indexes rendered text, not raw bytes (§6.2); passwords at hidden prompts are not stored (§5.2); the shell hook is one block per shell (§5.3); launchers run a script file (§9).
+**Updated 2026-12-23 (v0.2):** where this text and the code differ, `CHANGELOG.md` explains why. Main differences: replay does not print `.in` events (§6.4); search indexes rendered text, not raw bytes (§6.2); passwords at hidden prompts are not stored, and recognised secrets are masked before saving (§5.2); the shell hook is one block per shell (§5.3); launchers run a script file (§9).
 
 ---
 

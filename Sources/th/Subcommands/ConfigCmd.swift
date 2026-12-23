@@ -2,7 +2,7 @@ import Foundation
 import THCore
 
 extension Subcommands {
-    private static let keys = ["default_terminal", "capture", "user_shell", "previous_shell", "retention_max_days", "retention_max_bytes", "theme_icon", "theme_accent"]
+    private static let keys = ["default_terminal", "capture", "hide_secrets", "user_shell", "previous_shell", "retention_max_days", "retention_max_bytes", "theme_icon", "theme_accent"]
 
     static func config(_ p: ArgumentParser) throws {
         var c = Config()
@@ -23,6 +23,7 @@ extension Subcommands {
         switch key {
         case "default_terminal": return c.defaultTerminal ?? "auto"
         case "capture": return c.captureEnabled ? "on" : "off"
+        case "hide_secrets": return c.hideSecrets ? "on" : "off"
         case "user_shell": return c.userShell ?? ""
         case "previous_shell": return c.previousShell ?? ""
         case "retention_max_days": return "\(c.retention.maxAgeDays)"
@@ -42,6 +43,9 @@ extension Subcommands {
         case "capture":
             guard ["on", "off"].contains(v) else { throw bad("on or off") }
             c.captureEnabled = v == "on"
+        case "hide_secrets":
+            guard ["on", "off"].contains(v) else { throw bad("on or off") }
+            c.hideSecrets = v == "on"
         case "user_shell", "previous_shell":
             guard ShellResolver.isUsable(v) else { throw bad("the full path of a shell other than th") }
             if key == "user_shell" { c.userShell = v } else { c.previousShell = v }

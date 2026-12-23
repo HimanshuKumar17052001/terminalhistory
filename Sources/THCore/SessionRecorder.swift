@@ -24,7 +24,8 @@ public final class SessionRecorder {
     private var databaseFailed = false
     private var session: Session
     private var seq = 0
-    private var events: [Event] = []
+    private var events: [Event] = []        // ready to be saved
+    private var secrets: SecretFilter?
     private var out = Data()
     private var input = Data()
     private var held = Data()               // possible start of a marker, waiting for the rest
@@ -36,13 +37,14 @@ public final class SessionRecorder {
     private var titleIsFinal = false
 
     public init(shell: String, cwd: String = FileManager.default.currentDirectoryPath, host: String = SessionRecorder.hostName(),
-                pending: PendingLog = PendingLog(), openStore: @escaping () throws -> SessionStore) {
+                pending: PendingLog = PendingLog(), hideSecrets: Bool = true, openStore: @escaping () throws -> SessionStore) {
         let now = Self.now()
         sessionID = ULID.generate(at: now)
         sessionDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("th-\(sessionID)", isDirectory: true)
         AppSupport.createPrivateDirectory(sessionDirectory)
         self.openStore = openStore
         self.pending = pending
+        secrets = hideSecrets ? SecretFilter() : nil
         session = Session(id: sessionID, startedAt: now, endedAt: nil, shell: shell, cwdInitial: cwd, cwdFinal: nil, host: host,
                           status: .active, exitCode: nil, pinned: false, title: nil, bytesIn: 0, bytesOut: 0, lines: 0, pid: getpid())
     }
@@ -71,7 +73,7 @@ public final class SessionRecorder {
             session.bytesOut += Int64(data.count)
             let visible = removingPausedParts(data)
             session.lines += Int64(visible.withUnsafeBytes { bytes in bytes.reduce(0) { $1 == 0x0a ? $0 + 1 : $0 } })
-            if !visible.isEmpty { closeInput(ts); out.append(visible); renderer.feed(visible) }
+            if !visible.isEmpty { closeInput(ts); out.append(visible) }
             if out.count >= 32 * 1024 { flush() } else { scheduleFlush() }
         }
     }
@@ -92,7 +94,6 @@ public final class SessionRecorder {
     public func resized(cols: Int, rows: Int) {
         enqueue(0) { [self] in
             closeOutput(Self.now())
-            renderer.resize(cols: cols, rows: rows)
             addMeta(SessionMeta(kind: .size, cols: cols, rows: rows))
         }
     }
@@ -100,7 +101,7 @@ public final class SessionRecorder {
     /// Writes what is left and closes the session. Blocks until it is stored.
     public func finish(exitCode: Int32) {
         queue.sync { [self] in
-            if !paused { out.append(held); renderer.feed(held) }
+            if !paused { out.append(held) }
             held.removeAll()
             closeOutput(Self.now())
             readHookFiles()
@@ -148,8 +149,17 @@ public final class SessionRecorder {
         if !input.isEmpty { add(.in, input, ts); input = Data() }
     }
     private func add(_ direction: EventDirection, _ data: Data, _ ts: UInt64) {
-        events.append(Event(seq: seq, ts: ts, direction: direction, data: data))
-        seq += 1
+        let event = Event(seq: 0, ts: ts, direction: direction, data: data)
+        if secrets == nil { ready([event]) } else { secrets!.add(event) }
+    }
+    /// Search text is made from the same events that are saved, so it cannot contain anything they do not.
+    private func ready(_ new: [Event]) {
+        for var e in new {
+            e.seq = seq
+            seq += 1
+            renderer.feed(event: e)
+            events.append(e)
+        }
     }
     private func addMeta(_ meta: SessionMeta) {
         if let data = try? JSONEncoder().encode(meta) { add(.meta, data, Self.now()) }
@@ -162,6 +172,7 @@ public final class SessionRecorder {
         closeInput(ts)
         closeOutput(ts)
         readHookFiles()
+        if secrets != nil { ready(secrets!.take(all: session.status == .exited)) }
         let finished = renderer.takeCommitted()
         let screen = renderer.screenText()
         if !databaseFailed {
@@ -200,14 +211,15 @@ public final class SessionRecorder {
         guard !titleIsFinal else { return }
         if let command = read("cmd") {
             titleIsFinal = true
-            session.title = Self.title(command)
+            session.title = title(command)
         } else if session.title == nil, let typed = firstCommand.command {
-            session.title = Self.title(typed)
+            session.title = title(typed)
         }
     }
 
-    private static func title(_ command: String) -> String {
-        String(command.split(whereSeparator: \.isNewline).first.map(String.init)?.prefix(120) ?? "")
+    private func title(_ command: String) -> String {
+        let line = command.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        return String((secrets == nil ? line : SecretScanner.mask(line)).prefix(120))
     }
 
     private func removingPausedParts(_ data: Data) -> Data {

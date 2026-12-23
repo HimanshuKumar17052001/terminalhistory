@@ -12,6 +12,7 @@ Never lose a terminal session again. TerminalHistory records every terminal wind
 - **Records by itself** in Terminal, iTerm2, VS Code, JetBrains IDEs, Ghostty, Alacritty, Warp and incoming SSH sessions.
 - **Replays** a session in a new window, then leaves you in a fresh shell in the same folder.
 - **Searches** everything that was on screen.
+- **Hides secrets** such as passwords and API keys before saving.
 - **Stays on your Mac.** No network calls, no third-party packages.
 
 ## Install
@@ -48,7 +49,14 @@ th config set capture off    # pause recording; "on" resumes
 
 ## Privacy
 
-**Output that contains secrets is stored as it appeared**, in files only your user can read. Passwords typed at a hidden prompt (`sudo`, `ssh`, `read -s`) are not stored. To leave one shell out, start it with `TH_DISABLE=1 th -l`.
+Sessions are stored in files only your user can read. Passwords typed at a hidden prompt (`sudo`, `ssh`, `read -s`) are not stored, and secrets on screen are replaced with `*` before anything is saved:
+
+```
+$ export GITHUB_TOKEN=****************************************
+$ psql postgres://me:******@db.local/app
+```
+
+This covers values named like a password, token or key, well-known token formats (GitHub, AWS, OpenAI, Anthropic, Slack, Stripe and others), passwords in URLs, `Authorization` headers and private keys. **It goes by shape, so it cannot catch everything**, and it does not change sessions recorded before this was added. For sensitive work, start a shell without recording: `TH_DISABLE=1 th -l`. To turn hiding off: `th config set hide_secrets off`.
 
 Sessions older than 90 days are deleted, and the oldest go first above 5 GB. Pinned sessions are kept.
 

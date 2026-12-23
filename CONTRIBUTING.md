@@ -37,7 +37,7 @@ For the app, open `App/TerminalHistory.xcodeproj` and press ⌘R. It uses your r
 
 1. Branch from `main`: `git checkout -b fix/short-name`
 2. Add a test for changes to `THCore` or `th`.
-3. Run `scripts/verify.sh`.
+3. Run `scripts/verify.sh`. GitHub runs the same checks on every pull request.
 4. Add a line under *Unreleased* in `CHANGELOG.md`, and a screenshot if the interface changed. Use made-up sessions, not your own.
 
 Two rules matter most, because `th` is people's login shell:
@@ -49,7 +49,7 @@ Two rules matter most, because `th` is people's login shell:
 
 **Good first issues**
 - Filter the list by folder, or show only failed sessions
-- Delete a single session from the menu, or with `th delete`
+- Delete a session from the search window
 - Recognise more kinds of secrets in `SecretScanner.swift`
 - Replay in Alacritty, kitty or WezTerm
 
@@ -58,7 +58,6 @@ Two rules matter most, because `th` is people's login shell:
 - Play a session back at its original speed
 - Search each command on its own, with its exit code and duration
 - Homebrew formula and a signed, notarised download
-- GitHub Actions running `scripts/verify.sh`
 
 ## Reporting a bug
 

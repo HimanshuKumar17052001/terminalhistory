@@ -55,5 +55,10 @@ import Testing
         #expect(sessions.count == 1 && sessions.first?.exitCode == 4)
         #expect(try run(["th", "search", "rec"]).1.contains("«rec»"))
         #expect(try run(["th", "nonsense"]).0 == 2)
+        let id = try #require(sessions.first?.id)
+        #expect(try run(["th", "delete"]).0 == 2)
+        #expect(try run(["th", "delete", String(id.suffix(6)), id, "--yes"]) == (0, "deleted \(id)\r\n"))
+        #expect(try run(["th", "delete", id, "--yes"]).0 == 1)
+        #expect(try dir.store().recentSessions(limit: 9).isEmpty)
     }
 }

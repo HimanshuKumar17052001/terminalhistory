@@ -33,14 +33,15 @@ To update, run `git pull && ./install.sh`. To look around first without changing
 
 ## Use
 
-Click a session to replay it, or the star to keep it forever. The same from the command line:
+Click a session to replay it, the star to keep it forever, or the bin to delete it. The same from the command line:
 
 ```sh
 th list                      # recent sessions
 th search k8s rollout        # find by content
 th replay 4JM                # the last few characters of an id are enough
 th view 4JM                  # print here instead of in a new window
-th pin 4JM                   # never delete
+th pin 4JM                   # keep forever
+th delete 4JM                # delete for good
 th export 4JM --format cast --out demo.cast
 th config set capture off    # pause recording; "on" resumes
 ```
@@ -56,7 +57,7 @@ $ export GITHUB_TOKEN=****************************************
 $ psql postgres://me:******@db.local/app
 ```
 
-This covers values named like a password, token or key, well-known token formats (GitHub, AWS, OpenAI, Anthropic, Slack, Stripe and others), passwords in URLs, `Authorization` headers and private keys. **It goes by shape, so it cannot catch everything**, and it does not change sessions recorded before this was added. For sensitive work, start a shell without recording: `TH_DISABLE=1 th -l`. To turn hiding off: `th config set hide_secrets off`.
+This covers values named like a password, token or key, well-known token formats (GitHub, AWS, OpenAI, Anthropic, Slack, Stripe and others), passwords in URLs, `Authorization` headers and private keys. **It goes by shape, so it cannot catch everything**, and it does not change sessions recorded before this was added; remove those with `th delete`. For sensitive work, start a shell without recording: `TH_DISABLE=1 th -l`. To turn hiding off: `th config set hide_secrets off`.
 
 Sessions older than 90 days are deleted, and the oldest go first above 5 GB. Pinned sessions are kept.
 

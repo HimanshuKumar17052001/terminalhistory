@@ -4,7 +4,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 logs=$(mktemp -d)
 fail=0
-check() { if wait "$2"; then echo "✓ $1"; else echo "✗ $1 (log: $logs/$3)"; fail=1; fi; }
+check() { if wait "$2"; then echo "✓ $1"; else echo "✗ $1 (log: $logs/$3)"; fail=1; [ -z "${CI:-}" ] || tail -n 100 "$logs/$3"; fi; }
 
 # The app has its own build folder, so both can run at once.
 swift test >"$logs/test.log" 2>&1 & tests=$!

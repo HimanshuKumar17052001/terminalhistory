@@ -18,10 +18,12 @@ extension Subcommands {
         }
         let limit = try limit(p, 50)
         let store = try openStore()
-        for s in try store.recentSessions(limit: limit, pinnedOnly: p.isSet("pinned"), from: from, to: to) {
-            let state = s.status == .active ? "active" : SessionFormat.duration(s)
-            print("\(s.pinned ? "*" : " ") \(s.id)  \(time(s.startedAt))  \(state.padding(toLength: 7, withPad: " ", startingAt: 0)) \(SessionFormat.title(s))")
-        }
+        for s in try store.recentSessions(limit: limit, pinnedOnly: p.isSet("pinned"), from: from, to: to) { print(row(s)) }
+    }
+
+    private static func row(_ s: Session) -> String {
+        let state = s.status == .active ? "active" : SessionFormat.duration(s)
+        return "\(s.pinned ? "*" : " ") \(s.id)  \(time(s.startedAt))  \(state.padding(toLength: 7, withPad: " ", startingAt: 0)) \(SessionFormat.title(s))"
     }
 
     static func search(_ p: ArgumentParser) throws {
@@ -53,6 +55,25 @@ extension Subcommands {
         let s = try session(p, store, usage: "th \(pinned ? "pin" : "unpin") <id>")
         try store.setPinned(s.id, pinned: pinned)
         print("\(pinned ? "pinned" : "unpinned") \(s.id)")
+    }
+
+    static func delete(_ p: ArgumentParser) throws -> Int32 {
+        guard !p.positional.isEmpty else { throw UsageError(usage: "usage: th delete <id>... [--yes]") }
+        let store = try openStore()
+        var picked: [Session] = []
+        for id in p.positional {
+            let s = try store.resolve(id)
+            guard s.status != .active else { throw SessionStoreError.running(s.id) }
+            if !picked.contains(where: { $0.id == s.id }) { picked.append(s) }
+        }
+        if !p.isSet("yes", "y") {
+            guard isatty(STDIN_FILENO) != 0 else { throw UsageError(usage: "pass --yes to delete without a question") }
+            for s in picked { print(row(s)) }
+            guard confirm("Delete \(picked.count == 1 ? "this session" : "these \(picked.count) sessions") for good?") else { return 1 }
+        }
+        try store.erase(ids: picked.map(\.id))
+        for s in picked { print("deleted \(s.id)") }
+        return 0
     }
 
     static func export(_ p: ArgumentParser) throws {

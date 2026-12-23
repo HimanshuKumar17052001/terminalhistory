@@ -4,7 +4,7 @@ import THCore
 struct UsageError: Error { let usage: String }
 
 enum Subcommands {
-    static let names = ["setup", "uninstall", "list", "view", "replay", "pin", "unpin", "search", "export", "config", "completions"]
+    static let names = ["setup", "uninstall", "list", "view", "replay", "pin", "unpin", "delete", "search", "export", "config", "completions"]
 
     static let help = """
     th: records terminal sessions and replays them
@@ -15,6 +15,7 @@ enum Subcommands {
       replay <id>                                      open a session in a new terminal window
       search <words> [--limit N]                       find sessions by what was on screen
       pin <id>, unpin <id>                             keep a session forever, or stop keeping it
+      delete <id>... [--yes]                           delete sessions for good
       export <id> --format cast|txt --out <path>       save a session to a file
       config [get <key> | set <key> <value>]           show or change settings
       completions zsh|bash|fish                        print a completion script
@@ -35,6 +36,7 @@ enum Subcommands {
             case "replay": try replay(p)
             case "pin": try pin(p, true)
             case "unpin": try pin(p, false)
+            case "delete": return try delete(p)
             case "search": try search(p)
             case "export": try export(p)
             case "config": try config(p)
@@ -58,6 +60,12 @@ enum Subcommands {
     }
 
     static func printError(_ message: String) { FileHandle.standardError.write(Data("th: \(message)\n".utf8)) }
+
+    static func confirm(_ question: String) -> Bool {
+        print("\(question) [y/N] ", terminator: "")
+        fflush(stdout)
+        return ["y", "yes"].contains(readLine()?.lowercased() ?? "")
+    }
 
     static func openStore() throws -> SessionStore {
         let store = try SessionStore(url: AppSupport.storeURL())
